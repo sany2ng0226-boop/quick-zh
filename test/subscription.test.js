@@ -60,7 +60,7 @@ async function fixture(t, count = 65) {
   const workspace = { getActiveFile: () => source, getLeaf: () => ({ openFile: async () => {} }) };
   function plugin() {
     const instance = new QuickZh();
-    instance.app = { vault, workspace };
+    instance.app = { vault, workspace, loadLocalStorage: key => key.startsWith('quick-zh:approved:') };
     instance.manifest = { id: 'quick-zh', dir: '.obsidian/plugins/quick-zh' };
     instance.settings = { provider: 'subscription', translateFilename: false };
     return instance;
@@ -285,4 +285,109 @@ test('repeated rate limits do not retry a batch indefinitely', { timeout: 9000 }
   assert.equal(calls, 2);
   assert.equal(files.size, 1);
   assert.ok(notices.some(message => /限流|429/.test(message)));
+});
+
+test('a long tail continues in two smaller batches and pauses before starting the last', { timeout: 3000 }, async t => {
+  const { paragraphs } = await fixture(t, 31);
+  const progress = [];
+  let paused = false, resume, pausedAt;
+  const pauseReached = new Promise(resolve => { pausedAt = resolve; });
+  const gate = new Promise(resolve => { resume = resolve; });
+  const requests = mockCodex(t, (texts, respond) => {
+    if (texts[0] === paragraphs[0]) paused = true;
+    respond();
+  });
+  const job = QuickZh._test.translateNote('', paragraphs.join('\n\n'), '', { provider: 'subscription' }, {
+    onPreview() {},
+    onProgress(message) { progress.push(message); },
+    waitIfPaused() {
+      if (paused) { pausedAt(); return gate; }
+    },
+  });
+  await pauseReached;
+  assert.deepEqual(requests.map(b => b.length), [3, 16]);
+  paused = false;
+  resume();
+  const result = await job;
+  assert.equal(result.body, paragraphs.map(p => '翻译 ' + p).join('\n\n'));
+  assert.deepEqual(requests.map(b => b.length), [3, 16, 12]);
+  assert.match(progress.at(-1), /31\/31.*100%.*秒/);
+});
+
+test('cancelling Codex stops new requests and resumes from finished batches', { timeout: 3000 }, async t => {
+  const { paragraphs, root } = await fixture(t, 65);
+  const controller = new AbortController();
+  const ctx = { vaultPath: root, filePath: 'source.md' };
+  const run = extra => QuickZh._test.translateNote('', paragraphs.join('\n\n'), '', { provider: 'subscription' }, { ...ctx, ...extra });
+  const requests = mockCodex(t, (texts, respond) => {
+    if (controller.signal.aborted || texts[0] === paragraphs[0]) respond();
+  });
+  await assert.rejects(run({
+    signal: controller.signal,
+    onProgress(_, state) { if (state.completed === 32) controller.abort(new Error('cancelled')); },
+  }), /cancelled/);
+  assert.equal(requests.length, 2);
+  requests.length = 0;
+  const result = await run({});
+  assert.deepEqual(requests.flat(), paragraphs.slice(32));
+  assert.equal(result.body, paragraphs.map(p => '翻译 ' + p).join('\n\n'));
+});
+
+test('a paused API queue resumes in order, reporting completed work', { timeout: 3000 }, async () => {
+  const calls = [], progress = [];
+  let pausedAt, resume;
+  const gate = new Promise(resolve => { resume = resolve; });
+  const reached = new Promise(resolve => { pausedAt = resolve; });
+  const job = QuickZh._test.mapConcurrent(['a','b'], 1, async text => {
+    calls.push(text);
+    return text.toUpperCase();
+  }, {
+    waitIfPaused() { if (calls.length === 1) { pausedAt(); return gate; } },
+    onProgress(_, state) { progress.push(state.percent); },
+  });
+  await reached;
+  assert.deepEqual(calls, ['a']);
+  resume();
+  assert.deepEqual(await job, ['A','B']);
+  assert.deepEqual(progress, [0,50,100]);
+});
+
+test('cancel releases paused queues, late API replies and retry timers without new calls', { timeout: 3000 }, async () => {
+  for (const mode of ['paused', 'pending', 'retry']) {
+    const controller = new AbortController();
+    let ready, reply, calls = 0;
+    const started = new Promise(resolve => { ready = resolve; });
+    const blocked = new Promise(resolve => { reply = resolve; });
+    const ctx = { signal: controller.signal };
+    if (mode === 'paused') ctx.waitIfPaused = () => { ready(); return blocked; };
+    const job = QuickZh._test.mapConcurrent(['a','b'], 1, () => QuickZh._test.withRetry(async () => {
+      calls++;
+      if (mode === 'retry') throw Object.assign(new Error('limit'), { status: 429 });
+      ready();
+      return blocked;
+    }, { ...ctx, sleep: () => { ready(); return blocked; } }), ctx);
+    await started;
+    controller.abort(new Error('cancelled'));
+    await assert.rejects(job, /cancelled/);
+    reply('late');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, mode === 'paused' ? 0 : 1);
+  }
+});
+
+test('a 0.7.3 large tail checkpoint survives the smaller two-stage preview plan', async t => {
+  const { paragraphs, root, source } = await fixture(t, 31);
+  const noteId = require('node:crypto').createHash('sha256').update(root + '\0' + source.path).digest('hex');
+  // This layout used 3 opening fragments and one batch of 28.
+  const folder = path.join(root, 'Library/Application Support/obsidian/quick-zh/checkpoints', noteId,
+    '72d09f3e3900e80e2205b50ef6979bcf9aca7492516b696233fb30bd29c5f558');
+  await fs.mkdir(folder, { recursive: true });
+  const translated = paragraphs.map(p => '翻译 ' + p);
+  await fs.writeFile(path.join(folder, '1.json'), JSON.stringify(translated.slice(3)));
+  const requests = mockCodex(t, (_, respond) => respond());
+  const result = await QuickZh._test.translateNote('', paragraphs.join('\n\n'), '', { provider:'subscription' }, {
+    vaultPath: root, filePath: source.path, onPreview() {},
+  });
+  assert.deepEqual(requests, [paragraphs.slice(0,3)]);
+  assert.equal(result.body, translated.join('\n\n'));
 });

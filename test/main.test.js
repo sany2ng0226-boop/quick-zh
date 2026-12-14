@@ -255,7 +255,7 @@ test('Google shares one queue across long chunks, links and code boundaries', as
   const b = 'b'.repeat(300);
   const tail = '\n\n[Docs](https://example.org)\n\n```js\ncode\n```\n\nDocs\n\n$$x\n\ny$$';
   const result = await translateBody(a + b + tail, { provider: 'google', targetLang: 'zh-CN', googleConcurrency: 2 });
-  assert.equal(result, a + '\n\n' + b + tail);
+  assert.equal(result, a + b + tail);
   assert.deepEqual(started, [a, b, 'Docs']);
   assert.equal(peak, 2);
   assert.notEqual(finished[0], a);
@@ -315,6 +315,6 @@ test('title and description share the note queue and unrelated metadata stays lo
   capturedRequests.length = 0;
   const fm = '---\ntitle: "Title"\ndescription: "Body"\nsource: private\n---';
   const out = await QuickZh._test.translateNote(fm, 'Body', 'Original', { provider: 'google', targetLang: 'zh-CN', translateFilename: true });
-  assert.deepEqual(out, { fm, body: 'Body', title: 'Title' });
+  assert.deepEqual(out, { fm, body: 'Body', title: 'Title', pairs: [{ source: 'Body', translation: 'Body' }] });
   assert.deepEqual(capturedRequests.map(r => new URL(r.url).searchParams.get('q')), ['Title', 'Body']);
 });

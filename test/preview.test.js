@@ -28,12 +28,21 @@ class ItemView {
   constructor(leaf) { this.leaf = leaf; this.app = leaf.app; this.contentEl = new Element(); }
   async setState() {}
 }
+class Modal {
+  constructor(app) {
+    this.app = app;
+    this.titleEl = new Element();
+    this.contentEl = new Element();
+  }
+  open() { this.app.modal = this; }
+  close() { this.app.modal = null; }
+}
 const originalLoad = Module._load;
 let QuickZh;
 try {
   Module._load = function (request, ...args) {
     if (request === 'obsidian') return {
-      Plugin: class {}, ItemView, TFile, PluginSettingTab: class {}, addIcon() {},
+      Plugin: class {}, ItemView, TFile, Modal, PluginSettingTab: class {}, addIcon() {},
       MarkdownRenderer: { render: async (_, text, section) => section.setText(text) },
     };
     return originalLoad.call(this, request, ...args);
@@ -65,7 +74,7 @@ async function fixture() {
           await this.view.onOpen();
           await this.view.setState(state.state, {});
         },
-        async openFile(file) { opened.push(file); },
+        async openFile(file, opts) { this.opts = opts; opened.push(file); this.view = { file }; },
       };
       leaves.push(leaf);
       return leaf;
@@ -77,10 +86,10 @@ async function fixture() {
   plugin.addRibbonIcon = plugin.addCommand = plugin.addSettingTab = () => {};
   await plugin.onload();
   const session = plugin.previewSession(source, new AbortController().signal);
-  return { session, workspace, source, output, leaves, opened };
+  return { plugin, session, workspace, source, output, leaves, opened };
 }
 
-test('preview appends to the same reading surface and opens the saved copy only on request', async () => {
+test('preview becomes the saved copy without activating its background tab', async () => {
   const { session, workspace, output, leaves, opened } = await fixture();
   await session.append('第一段', '中文标题');
   const { view } = leaves[0];
@@ -92,15 +101,13 @@ test('preview appends to the same reading surface and opens the saved copy only 
   const other = { view: { file: new TFile('Other') } };
   workspace.setActiveLeaf(other);
   await session.append('第二段', '中文标题');
-  assert.equal(session.complete(output), true);
+  assert.equal(await session.complete(output), true);
   assert.equal(workspace.activeLeaf, other);
   assert.equal(view.contentEl.scrollTop, 220);
   assert.equal(view.body.children[0], first);
   assert.deepEqual(view.body.children.map(el => el.textContent), ['第一段', '第二段']);
-  assert.deepEqual(opened, []);
-  const button = view.footer.children.at(-1);
-  assert.equal(button.textContent, '打开正式译文');
-  await button.onclick();
+  assert.deepEqual(leaves[0].opts, { active: false });
+  assert.equal(leaves.length, 1);
   assert.deepEqual(opened, [output]);
 });
 
@@ -122,7 +129,7 @@ test('closing the preview suppresses reopening on later batches and completion',
   await view.onClose();
   workspace.setActiveLeaf(originalLeaf);
   await session.append('第二段', '');
-  assert.equal(session.complete(output), true);
+  assert.equal(await session.complete(output), true);
   assert.equal(leaves.length, 1);
   assert.equal(view.body.childElementCount, 1);
   assert.equal(workspace.activeLeaf, originalLeaf);
@@ -135,7 +142,82 @@ test('switching notes before the first batch suppresses automatic opening', asyn
   await session.append('第一段', '');
   workspace.setActiveLeaf(originalLeaf);
   await session.append('第二段', '');
-  assert.equal(session.complete(output), true);
+  assert.equal(await session.complete(output), true);
   assert.equal(leaves.length, 0);
   assert.equal(workspace.activeLeaf, originalLeaf);
+});
+
+test('scroll position follows the visible paragraph after switching away from a preview', async () => {
+  const { plugin, session, workspace, output, leaves } = await fixture();
+  await session.append('第一段\n\n第二段', '标题');
+  const { view } = leaves[0];
+  view.contentEl.clientHeight = 400;
+  view.contentEl.scrollTop = 100;
+  view.contentEl.getBoundingClientRect = () => ({ top: 10 });
+  view.body.querySelectorAll = () => [
+    { textContent:'第一段', getBoundingClientRect: () => ({ bottom: 5 }) },
+    { textContent:'第二段', getBoundingClientRect: () => ({ bottom: 75 }) },
+  ];
+  view.rememberPosition();
+  workspace.setActiveLeaf({ view: { file: new TFile('Other') } });
+  view.contentEl.clientHeight = 0;
+  plugin.app.vault.cachedRead = async () => '---\ntitle: 第二段\n---\n\n第一段\n\n第二段';
+  await session.complete(output);
+  assert.deepEqual(leaves[0].opts, { active: false, eState: { scroll: 6 } });
+});
+
+test('cancellation keeps the partial preview and removes the busy status', async () => {
+  const { session, leaves } = await fixture();
+  await session.append('前半段', '译文');
+  session.pause(true);
+  const { view } = leaves[0];
+  assert.match(view.footer.children[0].textContent, /已取消/);
+  assert.equal(view.body.children[0].textContent, '前半段');
+});
+
+test('preview completion never replaces an unrelated file in the same leaf', async () => {
+  const { session, output, leaves, opened } = await fixture();
+  await session.append('前半段', '译文');
+  leaves[0].view = { file: new TFile('Other') };
+  await session.complete(output);
+  assert.deepEqual(opened, []);
+});
+
+test('paragraph comparison resolves repeated text by editor cursor and opens the original', async () => {
+  const { plugin, source, output, workspace, opened } = await fixture();
+  const text = '---\ntitle: 相同\n---\n\n相同\n\n相同';
+  workspace.activeLeaf.view = { file: output, editor: {
+    getValue: () => text, getSelection: () => '', getCursor: () => ({}), posToOffset: () => text.length - 1,
+  }};
+  plugin.translationFor = async () => ({ sourcePath: source.path, pairs: [
+    { source: 'Same', translation: '相同' }, { source: 'Identical', translation: '相同' },
+  ] });
+  await QuickZh._test.compareParagraph(plugin);
+  const { modal } = plugin.app;
+  assert.equal(modal.contentEl.children[1].textContent, 'Identical');
+  await modal.contentEl.children.at(-1).onclick();
+  assert.deepEqual(opened, [source]);
+});
+
+test('comparison can use a reading-view selection', async () => {
+  const { plugin, source, output, workspace } = await fixture();
+  workspace.activeLeaf.view = { file: output, getMode: () => 'preview',
+    containerEl: { ownerDocument: { getSelection: () => '第二' } } };
+  plugin.app.vault.cachedRead = async () => '第一段\n\n第二段';
+  plugin.translationFor = async () => ({ sourcePath: source.path, pairs: [
+    { source: 'One', translation: '第一段' }, { source: 'Two', translation: '第二段' },
+  ] });
+  await QuickZh._test.compareParagraph(plugin);
+  assert.equal(plugin.app.modal.contentEl.children[1].textContent, 'Two');
+});
+
+test('changed notes offer the source instead of a stale paragraph', async () => {
+  const { plugin, source, output, workspace, opened } = await fixture();
+  workspace.activeLeaf.view = { file: output };
+  plugin.translationFor = async () => ({ sourcePath: source.path, pairs: [] });
+  await QuickZh._test.compareParagraph(plugin);
+  const { modal } = plugin.app;
+  assert.match(modal.contentEl.children[0].textContent, /已修改/);
+  await modal.contentEl.children.at(-1).onclick();
+  assert.deepEqual(opened, [source]);
 });

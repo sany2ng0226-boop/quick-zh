@@ -1,4 +1,4 @@
-const { Plugin, Notice, Platform, requestUrl, addIcon, TFile, PluginSettingTab, Setting, ItemView, MarkdownRenderer } = require('obsidian');
+const { Plugin, Notice, Modal, Platform, requestUrl, addIcon, TFile, PluginSettingTab, Setting, ItemView, MarkdownRenderer } = require('obsidian');
 
 addIcon('quick-zh-icon', '<text x="50" y="74" font-size="78" text-anchor="middle" fill="currentColor" font-family="sans-serif">译</text>');
 
@@ -42,27 +42,65 @@ function errorStatus(error) {
   return Number(error && (error.status || error.statusCode || (error.response && error.response.status))) || 0;
 }
 
+function checkCancelled(signal) {
+  if (signal?.aborted) throw signal.reason || new Error('翻译已取消');
+}
+
+// Obsidian requestUrl cannot retract an in-flight request. Discard its result on cancellation.
+function interruptible(task, signal) {
+  if (!signal) return task;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason || new Error('翻译已取消'));
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    Promise.resolve(task).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+async function waitForTranslation(ctx) {
+  checkCancelled(ctx.signal);
+  if (ctx.waitIfPaused) await interruptible(ctx.waitIfPaused(), ctx.signal);
+  checkCancelled(ctx.signal);
+}
+
+function progressReporter(ctx, total) {
+  const start = Date.now();
+  let previous;
+  return (completed, status = '') => {
+    if (!ctx.onProgress || ctx.signal?.aborted || !total) return;
+    const elapsedSeconds = Math.floor((Date.now() - start) / 1000);
+    const percent = Math.floor(100 * completed / total);
+    const message = '已译 ' + completed + '/' + total + ' · ' + percent + '% · 已用 ' + elapsedSeconds + ' 秒'
+      + (status ? ' · ' + status : '');
+    if (message !== previous) ctx.onProgress(message, { completed, total, percent, elapsedSeconds });
+    previous = message;
+  };
+}
+
 async function withRetry(operation, options = {}) {
   const retries = Number.isInteger(options.retries) ? options.retries : 3;
   const baseDelay = Number.isFinite(options.baseDelay) ? options.baseDelay : 500;
   const sleep = options.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   let attempt = 0;
   while (true) {
+    if (attempt) await waitForTranslation(options);
+    checkCancelled(options.signal);
     try {
       return await operation(attempt);
     } catch (error) {
+      checkCancelled(options.signal);
       const status = errorStatus(error);
       if (attempt >= retries || !RETRYABLE_STATUS.has(status)) throw error;
-      await sleep(baseDelay * (2 ** attempt));
+      await interruptible(sleep(baseDelay * (2 ** attempt)), options.signal);
       attempt++;
     }
   }
 }
 
 // ---- 各家接口：输入纯文本 → 返回中文，失败抛错（好让上层 fallback/提示）----
-async function viaGoogle(text, tl) {
+async function viaGoogle(text, tl, ctx) {
   const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' + tl + '&dt=t&q=' + encodeURIComponent(text);
-  const res = await withRetry(() => requestUrl({ url, method: 'GET' }));
+  const res = await withRetry(() => requestUrl({ url, method: 'GET' }), ctx);
   const data = res.json; let out = '';
   if (Array.isArray(data) && Array.isArray(data[0])) for (const s of data[0]) if (s && s[0]) out += s[0];
   if (!out) throw new Error('Google 返回空');
@@ -80,10 +118,10 @@ async function viaDeepl(text, s) {
   if (!t || !t.text) throw new Error('DeepL 返回异常 (' + res.status + ')');
   return t.text;
 }
-async function viaLlm(text, s) {
-  return viaOpenAICompatible(text, s.llmEndpoint, s.llmKey, s.llmModel, '自定义接口');
+async function viaLlm(text, s, ctx) {
+  return viaOpenAICompatible(text, s.llmEndpoint, s.llmKey, s.llmModel, '自定义接口', ctx);
 }
-async function viaOpenAICompatible(text, endpoint, key, model, label, extra = { temperature: 0 }) {
+async function viaOpenAICompatible(text, endpoint, key, model, label, ctx, extra = { temperature: 0 }) {
   return withRetry(async () => {
     const res = await requestUrl({
       url: endpoint.replace(/\/$/, '') + '/chat/completions', method: 'POST',
@@ -104,21 +142,21 @@ async function viaOpenAICompatible(text, endpoint, key, model, label, extra = { 
       throw error;
     }
     return out.trim();
-  });
+  }, ctx);
 }
-async function viaOpenAI(text, s) {
+async function viaOpenAI(text, s, ctx) {
   if (!s.openaiKey) throw new Error('请先在插件设置中填写 OpenAI API Key');
   const model = s.openaiModel || 'gpt-4.1-mini';
   const parameters = model === 'gpt-5-mini' ? {} : { temperature: 0 };
-  return viaOpenAICompatible(text, OPENAI_ENDPOINT, s.openaiKey, model, 'OpenAI', parameters);
+  return viaOpenAICompatible(text, OPENAI_ENDPOINT, s.openaiKey, model, 'OpenAI', ctx, parameters);
 }
-async function viaDeepseek(text, s) {
-  return viaOpenAICompatible(text, DEEPSEEK_ENDPOINT, s.deepseekKey, s.deepseekModel || 'deepseek-flash', 'DeepSeek', {
+async function viaDeepseek(text, s, ctx) {
+  return viaOpenAICompatible(text, DEEPSEEK_ENDPOINT, s.deepseekKey, s.deepseekModel || 'deepseek-flash', 'DeepSeek', ctx, {
     temperature: 0,
     thinking: { type: 'disabled' },
   });
 }
-async function viaClaude(text, s) {
+async function viaClaude(text, s, ctx) {
   return withRetry(async () => {
     const res = await requestUrl({
       url: CLAUDE_ENDPOINT, method: 'POST',
@@ -143,16 +181,16 @@ async function viaClaude(text, s) {
       throw error;
     }
     return out.trim();
-  });
+  }, ctx);
 }
-async function translate(text, s) {
+async function translate(text, s, ctx) {
   if (!text || !text.trim()) return text;
   if (s.provider === 'deepl') return viaDeepl(text, s);
-  if (s.provider === 'deepseek') return viaDeepseek(text, s);
-  if (s.provider === 'openai') return viaOpenAI(text, s);
-  if (s.provider === 'claude') return viaClaude(text, s);
-  if (s.provider === 'llm') return viaLlm(text, s);
-  return viaGoogle(text, s.targetLang);
+  if (s.provider === 'deepseek') return viaDeepseek(text, s, ctx);
+  if (s.provider === 'openai') return viaOpenAI(text, s, ctx);
+  if (s.provider === 'claude') return viaClaude(text, s, ctx);
+  if (s.provider === 'llm') return viaLlm(text, s, ctx);
+  return viaGoogle(text, s.targetLang, ctx);
 }
 function maxChunk(s) { return s.provider === 'google' ? 1200 : (s.provider === 'deepl' ? 4000 : 6000); }
 
@@ -312,12 +350,18 @@ async function translateWithSubscription(texts, ctx = {}, preview) {
   if (!Platform?.isDesktopApp || !Platform.isMacOS) throw new Error('ChatGPT 订阅翻译需要 macOS 桌面版 Obsidian');
   if (!texts.length) return [];
   const fs = require('fs').promises, os = require('os'), path = require('path');
-  let batches = subscriptionBatches(texts, preview?.openingCount);
+  await waitForTranslation(ctx);
+  const report = progressReporter(ctx, texts.length);
+  const standard = subscriptionBatches(texts, preview?.openingCount);
+  // Keep both slots useful once the opening is ready, without doubling requests for long notes.
+  const compact = preview && subscriptionBatches(texts, preview.openingCount, true);
+  let batches = preview && standard.length === 2 && compact.length > 2 ? compact : standard;
   const getCache = plan => ctx.filePath && subscriptionCheckpoint(ctx.vaultPath, ctx.filePath, plan);
   let cache = getCache(batches);
   // Checkpoints identify batches by index. Resume older jobs with the exact plan that wrote them.
   if (preview && cache && !await cache.exists()) {
-    for (const older of [subscriptionBatches(texts, preview.openingCount, true), subscriptionBatches(texts)]) {
+    for (const older of [standard, compact, subscriptionBatches(texts)]) {
+      if (older === batches) continue;
       const oldCache = getCache(older);
       if (await oldCache.exists()) { cache = oldCache; batches = older; break; }
     }
@@ -327,6 +371,7 @@ async function translateWithSubscription(texts, ctx = {}, preview) {
   const offsets = [];
   let completed = 0, offset = 0;
   for (const [i, batch] of batches.entries()) {
+    checkCancelled(ctx.signal);
     offsets.push(offset);
     offset += batch.length;
     const saved = cache && await cache.read(i + '.json');
@@ -338,24 +383,22 @@ async function translateWithSubscription(texts, ctx = {}, preview) {
   ctx.checkpoint = cache;
   if (preview) {
     for (const [i, saved] of results.entries()) {
-      if (saved) await preview.receive(offsets[i], saved);
+      if (!saved) continue;
+      await waitForTranslation(ctx);
+      await preview.receive(offsets[i], saved);
     }
   }
   let retryAt = Number(cache && await cache.read('retry-at.json')) || 0;
   let serial = retryAt > Date.now();
   const active = new Set(), retried = new Set();
-  let failure, lastMessage;
+  let failure;
   function progress() {
     const remaining = Math.ceil((retryAt - Date.now()) / 1000);
-    const status = remaining > 0 ? 'Codex 限流，' + remaining + ' 秒后重试'
-      : active.size ? '正在翻译 ' + active.size + ' 批' : '';
-    const msg = '已译 ' + completed + '/' + texts.length + ' 个片段' + (status ? ' · ' + status : '');
-    ctx.progress = '已保存 ' + completed + '/' + texts.length + ' 个片段';
-    if (msg !== lastMessage) ctx.onProgress?.(msg);
-    lastMessage = msg;
+    ctx.progress = '已保存 ' + completed + '/' + texts.length;
+    report(completed, remaining > 0 ? 'Codex 限流，' + remaining + ' 秒后重试' : '');
   }
   progress();
-  if (!pending.length) return results.flat();
+  if (!pending.length) { await waitForTranslation(ctx); return results.flat(); }
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'quick-zh-'));
   const schema = path.join(dir, 'response.json');
@@ -385,9 +428,12 @@ async function translateWithSubscription(texts, ctx = {}, preview) {
       results[i] = rows;
       completed += rows.length;
       progress();
-      if (preview) await preview.receive(offsets[i], rows);
+      if (preview) {
+        await waitForTranslation(ctx);
+        await preview.receive(offsets[i], rows);
+      }
     } catch (error) {
-      if (error.retryAt === undefined) throw error;
+      if (error?.retryAt === undefined) throw error;
       const until = retryAt;
       if (cache) {
         cooldownWrite = cooldownWrite.then(() => cache.write('retry-at.json', until));
@@ -405,17 +451,18 @@ async function translateWithSubscription(texts, ctx = {}, preview) {
     }
     await fs.writeFile(schema, JSON.stringify(SUBSCRIPTION_SCHEMA));
     while ((pending.length || active.size) && !failure) {
-      if (ctx.signal?.aborted) throw ctx.signal.reason || new Error('翻译已取消');
-      while (pending.length && Date.now() >= retryAt && active.size < (serial ? 1 : 2)) {
+      await waitForTranslation(ctx);
+      while (!failure && pending.length && Date.now() >= retryAt && active.size < (serial ? 1 : 2)) {
         const task = processBatch(pending.shift()).catch(error => { failure ||= error; })
           .finally(() => { active.delete(task); });
         active.add(task);
       }
       progress();
       if (active.size) await Promise.race(active);
-      else if (pending.length) await new Promise(r => setTimeout(r, Math.min(1000, Math.max(0, retryAt - Date.now()))));
+      else if (pending.length) await interruptible(new Promise(r => setTimeout(r, Math.min(1000, Math.max(0, retryAt - Date.now())))), ctx.signal);
     }
     if (failure) throw failure;
+    await waitForTranslation(ctx);
     return results.flat();
   } finally {
     await Promise.allSettled(active);
@@ -434,15 +481,107 @@ async function translateNote(fm, body, basename, s, ctx) {
   const paragraphs = [];
   let paragraphStart = 0;
   function finishParagraph() {
-    if (!progressive) return;
     if (pieces.slice(paragraphStart).some(piece => typeof piece !== 'string' || piece.trim())) {
-      paragraphs.push({ end: pieces.length, jobCount: jobs.size });
+      paragraphs.push({ start: paragraphStart, end: pieces.length, jobCount: jobs.size });
     }
     paragraphStart = pieces.length;
   }
   function job(text) {
-    if (!jobs.has(text)) jobs.set(text, { translated: '' });
+    if (!jobs.has(text)) jobs.set(text, { source: text, translated: '' });
     return jobs.get(text);
+  }
+  function addText(text) {
+    if (!text) return;
+    if (!/[\p{L}\p{N}]/u.test(text)) {
+      pieces.push(text);
+      return;
+    }
+    pieces.push(text.match(/^\s*/)[0]);
+    let rest = text.trim();
+    const max = maxChunk(s);
+    while (rest.length > max) {
+      const space = rest.lastIndexOf(' ', max);
+      let cut = space >= max / 2 ? space : max;
+      if (/[\uD800-\uDBFF]/.test(rest[cut - 1])) cut--;
+      pieces.push(job(rest.slice(0, cut)));
+      rest = rest.slice(cut);
+      const gap = rest.match(/^\s*/)[0];
+      pieces.push(gap);
+      rest = rest.slice(gap.length);
+    }
+    if (rest) pieces.push(job(rest));
+    pieces.push(text.match(/\s*$/)[0]);
+  }
+
+  // Destinations can contain balanced parentheses, escaped punctuation and optional titles.
+  function linkEnd(text, start) {
+    let depth = 1, quote = '';
+    for (let i = start; i < text.length && text[i] !== '\n'; i++) {
+      const c = text[i];
+      if (c === '\\') { i++; continue; }
+      if (quote) { if (c === quote) quote = ''; }
+      else if (c === '<') quote = '>';
+      else if ((c === '"' || c === "'") && /\s/.test(text[i - 1])) quote = c;
+      else if (c === '(') depth++;
+      else if (c === ')' && --depth === 0) return i + 1;
+    }
+    return -1;
+  }
+
+  // Keep structural characters out of model input. Even a faithful translation may
+  // replace ASCII delimiters with full-width Chinese punctuation.
+  const tokens = [
+    /^[ \t]*(?:>[ \t]*)*(?<fence>`{3,}|~{3,})[^\n]*/,
+    /(?<break>\r?\n(?:[ \t]*\r?\n)+)/,
+    /(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)/,
+    /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\\)\$(?!\$|\s)(?:\\.|[^\\$\n])*(?<![\\\s])\$(?!\$)/,
+    /<!--[\s\S]*?-->|%%[\s\S]*?%%|<\/?[a-zA-Z][^<>\n]*>/,
+    /^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*[^\n]+/,
+    /(?<wiki>!?\[\[[^\n]*?\]\])/,
+    /(?<link>!?\[(?<label>(?:\\.|[^\[\]\\\n]|\[[^\]\n]*\])*)\]\()/,
+    /!?\[[^\]\n]*\]\[[^\]\n]*\]|\[\^[^\]\n]+\]:?/,
+    /https?:\/\/(?:\([^\s()<>]*\)|[^\s<>"'()\]])+/,
+    /^(?:[ \t]*>[ \t]*)+(?:\[![^\]\n]+\][+-]?|(?:#{1,6}|[-+*]|\d{1,9}[.)])(?=[ \t]))?/,
+    /^[ \t]*(?:#{1,6}|[-+*]|\d{1,9}[.)])(?=[ \t])/,
+    /(?<!\S)\[[^\]\n]\](?=[ \t]|$)/,
+    /(?<!\S)#[\p{L}\p{N}_/-]+|(?<!\S)\^[a-zA-Z0-9-]+(?=[ \t]*$)/,
+    /[ \t]+#+[ \t]*$|\\[^\r\n]|\r?\n|\||\*+|~~|==|(?<!\w)_+|_+(?!\w)/,
+  ].map(re => re.source).join('|');
+  function addMarkdown(text) {
+    const pattern = new RegExp(tokens, 'gmu');
+    let cursor = 0, match;
+    while ((match = pattern.exec(text))) {
+      const { fence, wiki, link, label } = match.groups;
+      addText(text.slice(cursor, match.index));
+      if (fence) {
+        const closing = new RegExp('^[ \\t]*(?:>[ \\t]*)*' + fence[0] + '{' + fence.length + ',}[ \\t]*$', 'gm');
+        closing.lastIndex = pattern.lastIndex;
+        pattern.lastIndex = closing.exec(text) ? closing.lastIndex : text.length;
+        pieces.push(text.slice(match.index, pattern.lastIndex));
+      } else if (wiki) {
+        const pipe = wiki.indexOf('|');
+        if (pipe < 0 || wiki.startsWith('!')) pieces.push(wiki);
+        else {
+          pieces.push(wiki.slice(0, pipe + 1));
+          addMarkdown(wiki.slice(pipe + 1, -2));
+          pieces.push(']]');
+        }
+      } else if (link) {
+        const end = linkEnd(text, pattern.lastIndex);
+        if (end < 0) pieces.push(link);
+        else {
+          pieces.push(link.startsWith('!') ? '![' : '[');
+          addMarkdown(label);
+          pieces.push('](' + text.slice(pattern.lastIndex, end));
+          pattern.lastIndex = end;
+        }
+      } else {
+        pieces.push(match[0]);
+        if (match.groups.break) finishParagraph();
+      }
+      cursor = pattern.lastIndex;
+    }
+    addText(text.slice(cursor));
   }
   const lines = fm.split('\n');
   const fields = [];
@@ -451,50 +590,16 @@ async function translateNote(fm, body, basename, s, ctx) {
     const match = line.match(/^(title|description):\s*(.+)$/);
     if (!match) continue;
     const text = unquote(match[2]);
-    if (!text) continue;
-    const value = job(text);
+    if (!text || /^[|>][+\d-]*(?:\s+#.*)?$/.test(text)) continue;
+    addMarkdown(text);
+    const fragments = pieces.splice(0);
+    const value = { get translated() { return fragments.map(asMarkdown).join(''); } };
     fields.push({ index, name: match[1], value });
     if (match[1] === 'title') title = value;
   }
   if (!title && s.translateFilename && basename) title = job(basename);
 
-  function addPlainText(text, insideLink) {
-    for (const [index, block] of text.split(/(\n[ \t]*\n+)/).entries()) {
-      if (!/[\p{L}\p{N}]/u.test(block)) {
-        pieces.push(block);
-        if (index % 2 && !insideLink) finishParagraph();
-        continue;
-      }
-      pieces.push(block.match(/^\s*/)[0]);
-      const parts = chunk(block.trim(), maxChunk(s));
-      for (const [i, part] of parts.entries()) {
-        if (i) pieces.push('\n\n');
-        pieces.push(job(part));
-      }
-      pieces.push(block.match(/\s*$/)[0]);
-    }
-  }
-
-  function addMarkdown(text, insideLink = false) {
-    const pattern = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\\)\$(?!\$|\s)(?:\\.|[^\\$\n])*(?<![\\\s])\$(?!\$))|(!?)\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s<>"')\],;!?]+)/g;
-    let cursor = 0;
-    for (const match of text.matchAll(pattern)) {
-      addPlainText(text.slice(cursor, match.index), insideLink);
-      if (match[1] || match[5]) pieces.push(match[0]);
-      else {
-        pieces.push(match[2] + '[');
-        addMarkdown(match[3], true);
-        pieces.push('](' + match[4] + ')');
-      }
-      cursor = match.index + match[0].length;
-    }
-    addPlainText(text.slice(cursor), insideLink);
-  }
-
-  for (const segment of body.split(/(```[\s\S]*?```)/g)) {
-    if (segment.startsWith('```')) pieces.push(segment);
-    else addMarkdown(segment);
-  }
+  addMarkdown(body);
   finishParagraph();
   const texts = [...jobs.keys()];
   const values = [...jobs.values()];
@@ -521,10 +626,20 @@ async function translateNote(fm, body, basename, s, ctx) {
   } : null;
   const translated = s.provider === 'subscription'
     ? await translateWithSubscription(texts, ctx, preview)
-    : await mapConcurrent(texts, providerConcurrency(s), part => translate(part, s));
+    : await mapConcurrent(texts, providerConcurrency(s), part => translate(part, s, ctx), ctx);
   texts.forEach((text, index) => { jobs.get(text).translated = translated[index]; });
   for (const { index, name, value } of fields) lines[index] = name + ': ' + JSON.stringify(value.translated);
+  const pairs = [];
+  for (const { start, end } of paragraphs) {
+    const parts = pieces.slice(start, end);
+    if (!parts.some(piece => typeof piece !== 'string')) continue;
+    pairs.push({
+      source: parts.map(piece => typeof piece === 'string' ? piece : piece.source).join('').trimEnd(),
+      translation: parts.map(asMarkdown).join('').trimEnd(),
+    });
+  }
   return {
+    pairs,
     fm: lines.join('\n'),
     body: pieces.map(asMarkdown).join(''),
     title: title?.translated || '',
@@ -535,29 +650,37 @@ async function translateBody(body, s) {
   return (await translateNote('', body, '', s)).body;
 }
 
-async function mapConcurrent(items, limit, worker) {
+async function mapConcurrent(items, limit, worker, ctx = {}) {
   const results = new Array(items.length);
-  let next = 0;
+  const report = progressReporter(ctx, items.length);
+  let next = 0, completed = 0;
   async function run() {
-    while (true) {
+    while (next < items.length) {
+      await waitForTranslation(ctx);
       const index = next++;
       if (index >= items.length) return;
       try {
-        results[index] = await worker(items[index], index);
+        results[index] = await interruptible(worker(items[index], index), ctx.signal);
+        report(++completed);
       } catch (error) {
         next = items.length;
         throw error;
       }
     }
   }
+  report(0);
+  const timer = ctx.onProgress && setInterval(() => report(completed), 1000);
   const workers = Array.from({ length: Math.min(limit, items.length) }, run);
   try {
     await Promise.all(workers);
+    await waitForTranslation(ctx);
+    return results;
   } catch (error) {
     await Promise.allSettled(workers);
     throw error;
+  } finally {
+    clearInterval(timer);
   }
-  return results;
 }
 
 function uniquePath(vault, dir, base) {
@@ -570,7 +693,173 @@ function uniquePath(vault, dir, base) {
   return path;
 }
 
+const ENGINE_NAMES = {
+  google: 'Google 翻译', subscription: 'ChatGPT 订阅（Codex）', deepl: 'DeepL',
+  openai: 'OpenAI', deepseek: 'DeepSeek', claude: 'Claude', llm: '自定义接口',
+};
+
+function engineLabel(s) {
+  if (s.provider !== 'llm') return ENGINE_NAMES[s.provider] || s.provider;
+  try { return '自定义接口 · ' + new URL(s.llmEndpoint).host; }
+  catch { return '自定义接口'; }
+}
+
+function choose(app, title, lines, actions) {
+  return new Promise(resolve => {
+    const modal = new Modal(app);
+    modal.titleEl.setText(title);
+    for (const line of lines) modal.contentEl.createEl('p', { text: line });
+    const buttons = modal.contentEl.createDiv({ cls: 'modal-button-container' });
+    for (const [value, label] of actions) {
+      const button = buttons.createEl('button', { text: label });
+      if (value === actions[0][0]) button.addClass('mod-cta');
+      button.onclick = () => { resolve(value); modal.close(); };
+    }
+    modal.onClose = () => resolve(null);
+    modal.open();
+  });
+}
+
+function noticeButton(parent, label, action) {
+  const button = parent.createEl('button', { text: label });
+  button.onclick = event => { event.stopPropagation(); action(); };
+  return button;
+}
+
+function translationTask(file, controller) {
+  const { signal } = controller;
+  let status, pauseButton, meter, panel, paused, resume, last = '正在准备…';
+  if (typeof document !== 'undefined') {
+    panel = document.createDocumentFragment();
+    panel.createEl('strong', { text: file.basename });
+    status = panel.createDiv();
+    status.setText(last);
+    meter = panel.createEl('progress');
+    meter.max = 100;
+    meter.style.width = '100%';
+    const row = panel.createDiv();
+    row.style.display = 'flex';
+    row.style.gap = 'var(--size-4-2)';
+    pauseButton = noticeButton(row, '暂停', toggle);
+    noticeButton(row, '取消翻译', () => controller.abort());
+  }
+  const notice = new Notice(panel || last, 0);
+  function toggle() {
+    if (signal.aborted) return;
+    if (paused) {
+      resume();
+      paused = null;
+    } else {
+      paused = new Promise(resolve => { resume = resolve; });
+    }
+    pauseButton?.setText(paused ? '继续' : '暂停');
+    render();
+  }
+  function render() {
+    const text = paused ? '已暂停 · 已发出的请求可能继续完成' : last;
+    if (status) status.setText(text);
+    else notice.setMessage(text);
+  }
+  let closed = false;
+  function close() { if (!closed) notice.hide(); closed = true; }
+  signal.addEventListener('abort', () => { resume?.(); close(); }, { once: true });
+  return {
+    close, toggle, isPaused: () => !!paused,
+    async waitIfPaused() {
+      while (paused && !signal.aborted) await paused;
+      if (signal.aborted) throw new Error('翻译已取消');
+    },
+    onProgress(message, info) {
+      if (signal.aborted) return;
+      last = message;
+      if (meter && Number.isFinite(info?.percent)) meter.value = info.percent;
+      render();
+    },
+  };
+}
+
+async function fingerprint(text) {
+  const bytes = new TextEncoder().encode(text);
+  const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function offsets(source, output, pairs) {
+  const positions = [];
+  let left = 0, right = 0;
+  for (const pair of pairs || []) {
+    const a = source.indexOf(pair.source, left);
+    const b = output.indexOf(pair.translation, right);
+    if (a < 0 || b < 0 || !pair.source || !pair.translation) continue;
+    left = a + pair.source.length;
+    right = b + pair.translation.length;
+    positions.push([a, left, b, right]);
+  }
+  return positions;
+}
+
+function splitNote(raw) {
+  const text = raw.replace(/\r\n?/g, '\n');
+  const fm = text.match(/^---[ \t]*\n[\s\S]*?^---[ \t]*(?=\n|$)/m);
+  return fm?.index === 0 ? { fm: fm[0], body: text.slice(fm[0].length).replace(/^\n+/, '') }
+    : { fm: '', body: text };
+}
+
 const PREVIEW_TYPE = 'quick-zh-preview';
+
+// Match the cursor against the actual saved copy, including its frontmatter and repeated paragraphs.
+function paragraphAt(pairs, text, offset, selection) {
+  let from = text.length - splitNote(text).body.length;
+  const matches = [];
+  for (const pair of pairs) {
+    const paragraph = pair.translation.trim();
+    if (!paragraph) continue;
+    const start = text.indexOf(paragraph, from);
+    if (start < 0) continue;
+    from = start + paragraph.length;
+    if (offset != null && offset >= start && offset <= from) return pair;
+    if (selection && paragraph.includes(selection)) matches.push(pair);
+  }
+  return matches.length === 1 ? matches[0] : null;
+}
+
+async function compareParagraph(plugin) {
+  const { workspace, vault } = plugin.app;
+  const view = workspace.activeLeaf?.view;
+  const file = view?.file;
+  if (!file) return new Notice('请先打开已保存的中文译文。');
+  const editor = view.getMode?.() === 'preview' ? null : view.editor;
+  const offset = editor?.posToOffset(editor.getCursor('from'));
+  const selection = (editor ? editor.getSelection() :
+    view.containerEl?.ownerDocument?.getSelection()?.toString())?.trim();
+  const data = await plugin.translationFor(file);
+  if (workspace.activeLeaf?.view !== view || view.file !== file) return;
+  if (!data) return new Notice('没有找到对照记录或原笔记，请打开由新版插件生成的译文。');
+  const dialog = new Modal(plugin.app);
+  dialog.titleEl.setText('段落对照');
+  if (data.pairs.length) {
+    const text = editor?.getValue() ?? await vault.cachedRead(file);
+    if (workspace.activeLeaf?.view !== view || view.file !== file) return;
+    const pair = paragraphAt(data.pairs, text.replace(/\r\n/g, '\n'), offset, selection);
+    if (!pair) return new Notice(editor ? '请将光标放在译文段落中。' : '请先选中一段译文，重复内容可在编辑视图中定位。');
+    for (const [name, value] of [['翻译时的原文', pair.source], ['译文', pair.translation]]) {
+      dialog.contentEl.createEl('h4', { text: name });
+      const block = dialog.contentEl.createEl('p', { text: value });
+      block.style.whiteSpace = 'pre-wrap';
+      block.style.overflowWrap = 'anywhere';
+    }
+  } else {
+    dialog.contentEl.createEl('p', { text: '原文或译文已修改，或没有可对照的段落。请打开原文核对。' });
+  }
+  const source = vault.getAbstractFileByPath(data.sourcePath);
+  if (source instanceof TFile) {
+    dialog.contentEl.createEl('button', { text: '打开原文' }).onclick = () => {
+      dialog.close();
+      return plugin.openNote(source.path);
+    };
+  }
+  dialog.open();
+}
 
 function registerPreview(plugin) {
   class TranslationPreview extends ItemView {
@@ -589,6 +878,7 @@ function registerPreview(plugin) {
       this.body = reader.createDiv({ cls: 'quick-zh-preview-body' });
       this.footer = reader.createDiv();
       this.footer.style.overflowAnchor = 'none';
+      this.contentEl.addEventListener?.('scroll', () => this.rememberPosition(), { passive: true });
     }
     async onClose() { this.closed = true; }
     getState() { return { sourcePath: this.sourcePath, outputPath: this.outputPath }; }
@@ -615,6 +905,43 @@ function registerPreview(plugin) {
         console.warn('[quick-zh] 无法渲染预览段落', error);
       }
     }
+    rememberPosition() {
+      if (!this.contentEl.clientHeight) return;
+      this.anchor = null;
+      if (!this.contentEl.scrollTop) return;
+      const top = this.contentEl.getBoundingClientRect().top;
+      const blocks = this.body.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li, pre');
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i].getBoundingClientRect().bottom <= top) continue;
+        const text = blocks[i].textContent.trim().split('\n')[0];
+        if (text) this.anchor = { text, index: i };
+        break;
+      }
+    }
+    async finish(file) {
+      if (this.closed || this.leaf.view !== this) return;
+      this.outputPath = file.path;
+      this.rememberPosition();
+      const options = { active: false };
+      // Keep the last visible paragraph even when the tab is now hidden and has no layout.
+      if (this.anchor) {
+        const raw = (await this.app.vault.cachedRead(file)).replace(/\r\n/g, '\n');
+        const { text, index } = this.anchor;
+        const lines = raw.split('\n');
+        const firstLine = raw.slice(0, raw.length - splitNote(raw).body.length).split('\n').length - 1;
+        const paragraphs = [];
+        const exact = [];
+        for (let i = firstLine; i < lines.length; i++) {
+          if (!lines[i].trim()) continue;
+          if (i === firstLine || !lines[i - 1].trim()) paragraphs.push(i);
+          if (lines[i].includes(text)) exact.push(i);
+        }
+        const estimate = paragraphs[Math.min(index, paragraphs.length - 1)] || firstLine;
+        const line = exact.reduce((best, i) => Math.abs(i - estimate) < Math.abs(best - estimate) ? i : best, exact[0] ?? estimate);
+        options.eState = { scroll: line };
+      }
+      if (!this.closed && this.leaf.view === this) await this.leaf.openFile(file, options);
+    }
     showFileAction(message, label, path) {
       if (this.closed) return;
       this.footer.empty();
@@ -629,8 +956,8 @@ function registerPreview(plugin) {
       this.outputPath = path;
       this.showFileAction('翻译完成', '打开正式译文', path);
     }
-    showResume() {
-      this.showFileAction('回到原文后，再点「译」可继续。', '打开原文', this.sourcePath);
+    showResume(cancelled = false) {
+      this.showFileAction(cancelled ? '已取消翻译，已译内容仅供预览。' : '回到原文后，再点「译」可继续。', '打开原文', this.sourcePath);
     }
   }
   plugin.registerView(PREVIEW_TYPE, leaf => new TranslationPreview(leaf));
@@ -639,15 +966,36 @@ function registerPreview(plugin) {
 module.exports = class QuickZh extends Plugin {
   async onload() {
     this.activeNotes = new Map();
+    this.unloading = false;
+    this.tasks = new Map();
+    const records = this.readLocal('translations');
+    this.records = Array.isArray(records) ? records : [];
+    if (this.registerEvent) {
+      this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.updatePaths(file, oldPath)));
+      this.registerEvent(this.app.vault.on('delete', file => this.updatePaths(file)));
+      this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor, view) => {
+        if (this.records.some(r => r.outputPath === view.file?.path)) {
+          menu.addItem(item => item.setTitle('查看对应原文').setIcon('languages').onClick(() => compareParagraph(this)));
+        }
+      }));
+    }
     const saved = await this.loadData() || {};
     this.settings = Object.assign({}, DEFAULTS, saved);
     await this.loadSecrets(saved);
     if (ItemView && this.registerView) registerPreview(this);
     this.addRibbonIcon('quick-zh-icon', '翻译当前笔记 → 中文', () => this.run());
     this.addCommand({ id: 'translate-zh', name: '翻译当前笔记 → 中文', callback: () => this.run() });
+    this.addCommand({ id: 'translation-controls', name: '管理正在进行的翻译', callback: () => this.manageTasks() });
+    this.addCommand({ id: 'compare-paragraph', name: '查看对应原文', callback: () => compareParagraph(this) });
+    this.addCommand({ id: 'open-translation', name: '打开最近的译文', callback: () => {
+      const latest = [...this.records].reverse().find(r => this.app.vault.getAbstractFileByPath(r.outputPath) instanceof TFile);
+      if (latest) return this.openNote(latest.outputPath);
+      new Notice('本机还没有记录已生成的译文。');
+    } });
     this.addSettingTab(new QuickZhSettingTab(this.app, this));
   }
   onunload() {
+    this.unloading = true;
     for (const controller of this.activeNotes.values()) controller.abort(new Error('插件已关闭'));
   }
   async loadSecrets(saved) {
@@ -702,61 +1050,205 @@ module.exports = class QuickZh extends Plugin {
         }
         if (view && !view.closed) await view.append(markdown, title);
       },
-      complete(translated) {
-        if (view && !view.closed) view.showResult(translated.path);
+      async complete(translated) {
+        if (view && !view.closed && !signal.aborted) {
+          try { await view.finish(translated); }
+          catch (error) {
+            console.warn('[quick-zh] 无法切换到正式译文', error);
+            if (!view.closed && view.leaf.view === view) view.showResult(translated.path);
+          }
+        }
         return attempted || !sourceIsActive();
       },
-      pause() { if (view && !view.closed) view.showResume(); },
+      pause(cancelled = false) { if (view && !view.closed) view.showResume(cancelled); },
     };
+  }
+  manageTasks() {
+    if (!this.tasks.size) return new Notice('当前没有翻译任务。');
+    const modal = new Modal(this.app);
+    modal.titleEl.setText('正在翻译');
+    for (const [source, task] of this.tasks) {
+      const row = new Setting(modal.contentEl).setName(source);
+      row.addButton(button => button.setButtonText(task.isPaused() ? '继续' : '暂停').onClick(() => {
+        task.toggle();
+        modal.close();
+      }));
+      row.addButton(button => button.setButtonText('取消翻译').onClick(() => {
+        this.activeNotes.get(source)?.abort();
+        modal.close();
+      }));
+    }
+    modal.open();
+  }
+  readLocal(key) {
+    try { return this.app.loadLocalStorage?.('quick-zh:' + key); }
+    catch { return null; }
+  }
+  writeLocal(key, value) {
+    try { this.app.saveLocalStorage?.('quick-zh:' + key, value); }
+    catch { new Notice('本机无法保存译文索引，原文和译文不受影响。'); }
+  }
+  remember(record) {
+    this.records = this.records.filter(r => r.outputPath !== record.outputPath);
+    this.records.push(record);
+    this.writeLocal('translations', this.records);
+  }
+  updatePaths(file, oldPath) {
+    const before = oldPath || file.path;
+    const match = path => path === before || path.startsWith(before + '/');
+    if (!this.records.some(r => match(r.sourcePath) || match(r.outputPath))) return;
+    if (!oldPath) {
+      this.records = this.records.filter(r => !match(r.sourcePath) && !match(r.outputPath));
+    } else {
+      for (const r of this.records) {
+        for (const field of ['sourcePath', 'outputPath']) {
+          if (match(r[field])) r[field] = file.path + r[field].slice(before.length);
+        }
+      }
+    }
+    this.writeLocal('translations', this.records);
+  }
+  async translationFor(file) {
+    const r = this.records.find(item => item.outputPath === file.path);
+    if (!r) return null;
+    const vault = this.app.vault;
+    const source = vault.getAbstractFileByPath(r.sourcePath);
+    if (!(source instanceof TFile)) return null;
+    const [a, b] = await Promise.all([vault.read(source), vault.read(file)]);
+    const left = splitNote(a).body, right = splitNote(b).body;
+    if (await fingerprint(left) !== r.left || await fingerprint(right) !== r.right) {
+      return { sourcePath: r.sourcePath, pairs: [] };
+    }
+    return {
+      sourcePath: r.sourcePath,
+      pairs: r.positions.map(([i, j, k, l]) => ({ source: left.slice(i, j), translation: right.slice(k, l) })),
+    };
+  }
+  async openNote(path) {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return new Notice('笔记已移动或删除。');
+    const w = this.app.workspace;
+    const leaf = w.getLeavesOfType?.('markdown').find(l => l.view.file?.path === path);
+    if (leaf) await w.revealLeaf(leaf);
+    else await w.getLeaf(true).openFile(file);
+  }
+  async confirmProvider(s, file) {
+    const engine = engineLabel(s);
+    if (this.readLocal('approved:' + engine)) return true;
+    const cost = s.provider === 'google' ? '无需 API Key。'
+      : s.provider === 'subscription' ? '通过本机 Codex 发送给 OpenAI，使用你的 ChatGPT 订阅额度。'
+      : '使用你的 API Key，服务商可能按用量收费。';
+    const choice = await choose(this.app, '翻译前确认', [
+      '将把「' + file.basename + '」的待译内容发送给 ' + engine + '，包括正文和需要翻译的标题、描述。' + cost,
+      '译文保存在原笔记所在文件夹，原文不会被覆盖。可在插件设置中更换引擎。',
+    ], [['start', '开始翻译'], ['settings', '更换引擎'], [null, '取消']]);
+    if (choice === 'settings') {
+      this.app.setting.open();
+      this.app.setting.openTabById(this.manifest.id);
+    }
+    if (choice !== 'start') return false;
+    this.writeLocal('approved:' + engine, true);
+    return true;
+  }
+  async checkExisting(file, raw) {
+    const vault = this.app.vault;
+    const original = this.records.find(r => r.outputPath === file.path);
+    if (original) {
+      const choice = await choose(this.app, '这是已生成的译文', [original.sourcePath],
+        [['source', '打开原文'], ['copy', '仍翻译此文件'], [null, '取消']]);
+      if (choice === 'source') await this.openNote(original.sourcePath);
+      return choice === 'copy';
+    }
+    const existing = [...this.records].reverse().find(r =>
+      r.sourcePath === file.path && vault.getAbstractFileByPath(r.outputPath) instanceof TFile);
+    if (!existing) return true;
+    const changed = await fingerprint(raw) !== existing.sourceHash;
+    const choice = await choose(this.app, '已有译文', [
+      existing.outputPath, changed ? '原文已更新。重新翻译会另存一份，旧译文将保留。' : '原文没有变化，可直接打开已有译文。',
+    ], [['open', '打开已有译文'], ['copy', '重新翻译并另存'], [null, '取消']]);
+    if (choice === 'open') await this.openNote(existing.outputPath);
+    return choice === 'copy';
+  }
+  finished(file, background) {
+    if (!background) return new Notice('已生成: ' + file.path.split('/').pop());
+    const panel = document.createDocumentFragment();
+    panel.createDiv({ text: '已生成 ' + file.name });
+    noticeButton(panel, '查看译文', () => { notice.hide(); this.openNote(file.path); });
+    const notice = new Notice(panel, 12000);
   }
   async run() {
     const s = { ...this.settings };
-    const file = this.app.workspace.getActiveFile();
-    if (!file) { new Notice('没有打开的笔记'); return; }
-    if (this.activeNotes?.has(file.path)) { new Notice('这篇笔记正在翻译'); return; }
-    const controller = new AbortController();
+    const { workspace, vault } = this.app;
+    const file = workspace.getActiveFile();
+    if (!file || (file.extension && file.extension !== 'md')) return new Notice('请打开一篇 Markdown 笔记。');
+    this.records ??= [];
     this.activeNotes ??= new Map();
+    if (this.activeNotes.has(file.path)) return this.tasks?.has(file.path) ? this.manageTasks() : new Notice('这篇笔记正在准备翻译');
+    const controller = new AbortController();
+    const { signal } = controller;
     const sourcePath = file.path;
+    const sourceLeaf = workspace.activeLeaf;
     this.activeNotes.set(sourcePath, controller);
-    const n = new Notice('翻译中…', 0);
-    const ctx = { signal: controller.signal, onProgress: message => n.setMessage(message) };
-    const preview = s.provider === 'subscription' && ItemView && this.registerView
-      ? this.previewSession(file, controller.signal) : null;
-    if (preview) ctx.onPreview = preview.append;
+    let task, preview, ctx, saved;
     try {
+      const raw = await vault.read(file);
+      if (!raw.trim()) return new Notice('笔记为空，没有可翻译的内容。');
+      if (!await this.checkExisting(file, raw) || signal.aborted) return;
+      if (!await this.confirmProvider(s, file) || signal.aborted) return;
+      if (file.path !== sourcePath || await vault.read(file) !== raw) return new Notice('笔记有变化，请重新开始翻译。');
+      task = translationTask(file, controller);
+      this.tasks?.set(sourcePath, task);
+      ctx = { signal, onProgress: task.onProgress, waitIfPaused: task.waitIfPaused };
       if (s.provider === 'subscription') {
-        ctx.vaultPath = this.app.vault.adapter.getBasePath?.();
+        ctx.vaultPath = vault.adapter.getBasePath?.();
         ctx.filePath = sourcePath;
+        if (ItemView && this.registerView && workspace.activeLeaf === sourceLeaf && workspace.getActiveFile() === file) {
+          preview = this.previewSession(file, signal);
+          ctx.onPreview = preview.append;
+        }
       }
-      const raw = await this.app.vault.read(file);
-      let fm = '', body = raw;
-      if (raw.startsWith('---')) { const e = raw.indexOf('\n---', 3); if (e !== -1) { fm = raw.slice(0, e + 4); body = raw.slice(e + 4).replace(/^\n+/, ''); } }
+      const { fm, body } = splitNote(raw);
       const result = await translateNote(fm, body, file.basename, s, ctx);
-      if (controller.signal.aborted) throw new Error('翻译已取消');
+      await task.waitIfPaused();
       const zh = (fm ? result.fm + '\n\n' : '') + result.body + '\n';
-      const ztitle = result.title;
       const dir = file.parent && file.parent.path && file.parent.path !== '/' ? file.parent.path + '/' : '';
-      let base = s.translateFilename && sanitize(ztitle) ? sanitize(ztitle) : file.basename + ' (中文)';
+      let base = s.translateFilename && sanitize(result.title) ? sanitize(result.title) : file.basename + ' (中文)';
       if (dir + base + '.md' === file.path) base += ' (中文)';
-      const newPath = uniquePath(this.app.vault, dir, base);
-
-      await this.app.vault.create(newPath, zh);
+      const [sourceHash, left, right] = await Promise.all([raw, body, splitNote(zh).body].map(fingerprint));
+      await task.waitIfPaused();
+      if (!(vault.getAbstractFileByPath(file.path) instanceof TFile)) throw new Error('原笔记已移走，未保存译文');
+      const newPath = uniquePath(vault, dir, base);
+      task.close();
+      this.tasks?.delete(sourcePath);
+      saved = await vault.create(newPath, zh);
+      this.remember({ sourcePath: file.path, outputPath: newPath, sourceHash, left, right,
+        positions: offsets(body, result.body, result.pairs) });
       if (ctx.checkpoint) {
         try { await ctx.checkpoint.clear(); }
-        catch (error) { console.warn('[quick-zh] 清理已完成的断点失败', error); }
+        catch (error) { console.warn('[quick-zh] 无法清理翻译断点', error); }
       }
-      n.hide(); new Notice('已生成: ' + newPath.split('/').pop());
-      const tf = this.app.vault.getAbstractFileByPath(newPath);
-      if (tf instanceof TFile && !preview?.complete(tf)) await this.app.workspace.getLeaf(true).openFile(tf);
+      if (signal.aborted) return;
+      const handled = await preview?.complete(saved);
+      if (!handled && workspace.activeLeaf === sourceLeaf && workspace.getActiveFile() === file) {
+        await workspace.getLeaf(true).openFile(saved);
+      }
+      this.finished(saved, workspace.getActiveFile()?.path !== saved.path);
     } catch (e) {
-      n.hide();
-      if (!controller.signal.aborted) {
-        preview?.pause();
-        const resume = ctx.progress ? '。' + ctx.progress + '，再点「译」可继续' : '';
-        new Notice('翻译失败 (' + s.provider + '): ' + e.message + resume, 10000);
+      if (saved) {
+        new Notice('译文已保存，请在文件列表中打开 ' + saved.path);
+        return;
+      }
+      preview?.pause(signal.aborted);
+      if (signal.aborted) {
+        if (!this.unloading) new Notice('已取消翻译，未生成新文件。');
+      } else {
+        const resume = ctx?.progress && ctx.checkpoint ? '。' + ctx.progress + '，再点「译」可继续' : '';
+        new Notice('翻译失败 (' + engineLabel(s) + '): ' + e.message + resume, 10000);
         console.error('[quick-zh]', e);
       }
     } finally {
+      task?.close();
+      this.tasks?.delete(sourcePath);
       this.activeNotes.delete(sourcePath);
     }
   }
@@ -825,4 +1317,4 @@ class QuickZhSettingTab extends PluginSettingTab {
   }
 }
 
-module.exports._test = { chunk, splitLongText, mapConcurrent, sanitize, uniquePath, translateMarkdownText: translateBody, translateBody, translateNote, subscriptionBatches, subscriptionResults, subscriptionBackoff, withRetry, errorStatus, providerConcurrency };
+module.exports._test = { compareParagraph, offsets, splitNote, translationTask, fingerprint, chunk, splitLongText, mapConcurrent, sanitize, uniquePath, translateMarkdownText: translateBody, translateBody, translateNote, subscriptionBatches, subscriptionResults, subscriptionBackoff, withRetry, errorStatus, providerConcurrency };

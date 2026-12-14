@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- Preserve Obsidian links, embeds, relative Markdown destinations and formatting while translating visible text.
+- Confirm each provider on first use. Offer existing translations before making another copy.
+- Pause, resume or cancel from the progress notice. Keep focus on the current note when a background translation finishes.
+- Replace subscription previews with the saved note in the same tab and compare translated paragraphs against the original using a local index.
+
 ## 0.7.3
 
 - Keep the opening subscription batch small and group later text into requests of up to 32 fragments or 12,000 characters. Interrupted translations from earlier versions resume with their original batches.

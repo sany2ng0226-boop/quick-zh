@@ -784,19 +784,40 @@ async function fingerprint(text) {
   return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-function offsets(source, output, pairs) {
-  const positions = [];
-  let left = 0, right = 0;
-  for (const pair of pairs || []) {
-    const a = source.indexOf(pair.source, left);
-    const b = output.indexOf(pair.translation, right);
-    if (a < 0 || b < 0 || !pair.source || !pair.translation) continue;
-    left = a + pair.source.length;
-    right = b + pair.translation.length;
-    positions.push([a, left, b, right]);
-  }
-  return positions;
+const shortHash = async text => (await fingerprint(text.trim())).slice(0, 16);
+
+// Blocks separated by blank lines. Untranslated parts (code, math, links) are copied verbatim,
+// so a fresh translation has exactly as many blocks as its source, in the same order.
+function paragraphBlocks(body) {
+  const blocks = [], gap = /\n[ \t]*\n(?:[ \t]*\n)*/g;
+  let start = 0, match;
+  const push = end => { const text = body.slice(start, end).trimEnd(); if (text.trim()) blocks.push({ text, start, end }); };
+  while ((match = gap.exec(body))) { push(match.index); start = gap.lastIndex; }
+  push(body.length);
+  return blocks;
 }
+
+// Paragraph fingerprints, so one edited paragraph only loses its own match.
+async function pairHashes(sourceBody, outputBody, fallback = []) {
+  const a = paragraphBlocks(sourceBody), b = paragraphBlocks(outputBody);
+  const pairs = a.length === b.length ? a.map((block, i) => [block.text, b[i].text])
+    : fallback.map(pair => [pair.source, pair.translation]);
+  return Promise.all(pairs.map(async ([s, t]) => [await shortHash(s), await shortHash(t)]));
+}
+
+const SOURCE_KEY = '译自';
+
+function withSource(fm, link) {
+  const line = SOURCE_KEY + ': ' + JSON.stringify(link);
+  if (!fm) return '---\n' + line + '\n---';
+  const lines = fm.split('\n');
+  const at = lines.findIndex((l, i) => i > 0 && i < lines.length - 1 && l.startsWith(SOURCE_KEY + ':'));
+  if (at > 0) lines[at] = line;
+  else lines.splice(lines.length - 1, 0, line);
+  return lines.join('\n');
+}
+
+const loose = text => (text || '').replace(/[^\p{L}\p{N}]/gu, '');
 
 function splitNote(raw) {
   const text = raw.replace(/\r\n?/g, '\n');
@@ -807,20 +828,19 @@ function splitNote(raw) {
 
 const PREVIEW_TYPE = 'quick-zh-preview';
 
-// Match the cursor against the actual saved copy, including its frontmatter and repeated paragraphs.
+// pairs follow the translation's paragraph blocks one to one.
 function paragraphAt(pairs, text, offset, selection) {
-  let from = text.length - splitNote(text).body.length;
-  const matches = [];
-  for (const pair of pairs) {
-    const paragraph = pair.translation.trim();
-    if (!paragraph) continue;
-    const start = text.indexOf(paragraph, from);
-    if (start < 0) continue;
-    from = start + paragraph.length;
-    if (offset != null && offset >= start && offset <= from) return pair;
-    if (selection && paragraph.includes(selection)) matches.push(pair);
+  const body = splitNote(text).body, shift = text.length - body.length;
+  const blocks = paragraphBlocks(body);
+  if (blocks.length !== pairs.length) return null;
+  let index = -1;
+  if (offset != null) index = blocks.findIndex(b => offset - shift >= b.start && offset - shift <= b.end);
+  else if (loose(selection)) {
+    // Reading view selections lose Markdown markers, so compare letters and digits only.
+    const hits = blocks.flatMap((b, i) => loose(b.text).includes(loose(selection)) ? [i] : []);
+    if (hits.length === 1) index = hits[0];
   }
-  return matches.length === 1 ? matches[0] : null;
+  return index < 0 ? null : pairs[index];
 }
 
 async function compareParagraph(plugin) {
@@ -832,24 +852,27 @@ async function compareParagraph(plugin) {
   const offset = editor?.posToOffset(editor.getCursor('from'));
   const selection = (editor ? editor.getSelection() :
     view.containerEl?.ownerDocument?.getSelection()?.toString())?.trim();
-  const data = await plugin.translationFor(file);
+  const text = (editor?.getValue() ?? await vault.cachedRead(file)).replace(/\r\n?/g, '\n');
+  const data = await plugin.translationFor(file, text);
   if (workspace.activeLeaf?.view !== view || view.file !== file) return;
-  if (!data) return new Notice('没有找到对照记录或原笔记，请打开由新版插件生成的译文。');
+  if (!data) return new Notice('找不到原笔记。译文属性里的「' + SOURCE_KEY + '」可以指回原文。');
   const dialog = new Modal(plugin.app);
   dialog.titleEl.setText('段落对照');
   if (data.pairs.length) {
-    const text = editor?.getValue() ?? await vault.cachedRead(file);
-    if (workspace.activeLeaf?.view !== view || view.file !== file) return;
-    const pair = paragraphAt(data.pairs, text.replace(/\r\n/g, '\n'), offset, selection);
+    const pair = paragraphAt(data.pairs, text, offset, selection);
     if (!pair) return new Notice(editor ? '请将光标放在译文段落中。' : '请先选中一段译文，重复内容可在编辑视图中定位。');
-    for (const [name, value] of [['翻译时的原文', pair.source], ['译文', pair.translation]]) {
-      dialog.contentEl.createEl('h4', { text: name });
-      const block = dialog.contentEl.createEl('p', { text: value });
-      block.style.whiteSpace = 'pre-wrap';
-      block.style.overflowWrap = 'anywhere';
+    if (pair.source == null) {
+      dialog.contentEl.createEl('p', { text: '这一段前后有较大改动，找不到对应的原文段落。' });
+    } else {
+      for (const [name, value] of [['原文', pair.source], ['译文', pair.translation]]) {
+        dialog.contentEl.createEl('h4', { text: name });
+        const block = dialog.contentEl.createEl('p', { text: value });
+        block.style.whiteSpace = 'pre-wrap';
+        block.style.overflowWrap = 'anywhere';
+      }
     }
   } else {
-    dialog.contentEl.createEl('p', { text: '原文或译文已修改，或没有可对照的段落。请打开原文核对。' });
+    dialog.contentEl.createEl('p', { text: '没有可对照的段落，请打开原文核对。' });
   }
   const source = vault.getAbstractFileByPath(data.sourcePath);
   if (source instanceof TFile) {
@@ -974,7 +997,7 @@ module.exports = class QuickZh extends Plugin {
       this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.updatePaths(file, oldPath)));
       this.registerEvent(this.app.vault.on('delete', file => this.updatePaths(file)));
       this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor, view) => {
-        if (this.records.some(r => r.outputPath === view.file?.path)) {
+        if (view.file && this.sourceOf(view.file)) {
           menu.addItem(item => item.setTitle('查看对应原文').setIcon('languages').onClick(() => compareParagraph(this)));
         }
       }));
@@ -1108,21 +1131,65 @@ module.exports = class QuickZh extends Plugin {
     }
     this.writeLocal('translations', this.records);
   }
-  async translationFor(file) {
+  // The local index is fastest; the 译自 property also works on other devices and for synced notes.
+  sourceOf(file) {
     const r = this.records.find(item => item.outputPath === file.path);
-    if (!r) return null;
+    const recorded = r && this.app.vault.getAbstractFileByPath(r.sourcePath);
+    if (recorded instanceof TFile) return recorded;
+    const cache = this.app.metadataCache;
+    const value = cache?.getFileCache?.(file)?.frontmatter?.[SOURCE_KEY];
+    const link = typeof value === 'string' && value.match(/^\s*\[\[([^\]|#]+)/)?.[1];
+    const dest = link && cache.getFirstLinkpathDest?.(link.trim(), file.path);
+    return dest instanceof TFile && dest.path !== file.path ? dest : null;
+  }
+  translationsOf(source) {
     const vault = this.app.vault;
-    const source = vault.getAbstractFileByPath(r.sourcePath);
-    if (!(source instanceof TFile)) return null;
-    const [a, b] = await Promise.all([vault.read(source), vault.read(file)]);
-    const left = splitNote(a).body, right = splitNote(b).body;
-    if (await fingerprint(left) !== r.left || await fingerprint(right) !== r.right) {
-      return { sourcePath: r.sourcePath, pairs: [] };
+    const found = [];
+    for (const r of [...this.records].reverse()) {
+      const file = r.sourcePath === source.path && vault.getAbstractFileByPath(r.outputPath);
+      if (file instanceof TFile && !found.includes(file)) found.push(file);
     }
-    return {
-      sourcePath: r.sourcePath,
-      pairs: r.positions.map(([i, j, k, l]) => ({ source: left.slice(i, j), translation: right.slice(k, l) })),
-    };
+    if (found.length) return found;
+    for (const file of vault.getMarkdownFiles?.() || []) {
+      if (file !== source && this.sourceOf(file)?.path === source.path) found.push(file);
+    }
+    return found.sort((a, b) => (b.stat?.mtime || 0) - (a.stat?.mtime || 0));
+  }
+  sourceLink(source, fromPath) {
+    const text = this.app.metadataCache?.fileToLinktext?.(source, fromPath, true) ?? source.path.replace(/\.md$/, '');
+    return '[[' + text + ']]';
+  }
+  async translationFor(file, current) {
+    const source = this.sourceOf(file);
+    if (!source) return null;
+    const vault = this.app.vault;
+    const [a, b] = await Promise.all([vault.read(source), current ?? vault.read(file)]);
+    const src = paragraphBlocks(splitNote(a).body), out = paragraphBlocks(splitNote(b).body);
+    const r = this.records.find(item => item.outputPath === file.path && item.sourcePath === source.path);
+    const stored = Array.isArray(r?.pairs) ? r.pairs : [];
+    const pairs = [];
+    if (src.length === out.length) {
+      // Same shape: edits inside a paragraph keep the match.
+      out.forEach((block, i) => pairs.push({ source: src[i].text, translation: block.text }));
+    } else {
+      // Paragraphs were added or removed: match the untouched ones by fingerprint, in order.
+      const sources = new Map();
+      for (const block of src) {
+        const hash = await shortHash(block.text);
+        if (!sources.has(hash)) sources.set(hash, []);
+        sources.get(hash).push(block.text);
+      }
+      const byTranslation = new Map();
+      for (const [s, t] of stored) {
+        if (!byTranslation.has(t)) byTranslation.set(t, []);
+        byTranslation.get(t).push(s);
+      }
+      for (const block of out) {
+        const s = byTranslation.get(await shortHash(block.text))?.shift();
+        pairs.push({ source: (s && sources.get(s)?.shift()) ?? null, translation: block.text });
+      }
+    }
+    return { sourcePath: source.path, pairs };
   }
   async openNote(path) {
     const file = this.app.vault.getAbstractFileByPath(path);
@@ -1152,24 +1219,30 @@ module.exports = class QuickZh extends Plugin {
     this.writeLocal('approved:' + engine, true);
     return true;
   }
+  // Returns null to stop, {} for a new file, or { target } to update an existing translation.
   async checkExisting(file, raw) {
-    const vault = this.app.vault;
-    const original = this.records.find(r => r.outputPath === file.path);
-    if (original) {
-      const choice = await choose(this.app, '这是已生成的译文', [original.sourcePath],
+    const origin = this.sourceOf(file);
+    if (origin) {
+      const choice = await choose(this.app, '这是已生成的译文', [origin.path],
         [['source', '打开原文'], ['copy', '仍翻译此文件'], [null, '取消']]);
-      if (choice === 'source') await this.openNote(original.sourcePath);
-      return choice === 'copy';
+      if (choice === 'source') await this.openNote(origin.path);
+      return choice === 'copy' ? {} : null;
     }
-    const existing = [...this.records].reverse().find(r =>
-      r.sourcePath === file.path && vault.getAbstractFileByPath(r.outputPath) instanceof TFile);
-    if (!existing) return true;
-    const changed = await fingerprint(raw) !== existing.sourceHash;
-    const choice = await choose(this.app, '已有译文', [
-      existing.outputPath, changed ? '原文已更新。重新翻译会另存一份，旧译文将保留。' : '原文没有变化，可直接打开已有译文。',
-    ], [['open', '打开已有译文'], ['copy', '重新翻译并另存'], [null, '取消']]);
-    if (choice === 'open') await this.openNote(existing.outputPath);
-    return choice === 'copy';
+    const target = this.translationsOf(file)[0];
+    if (!target) return {};
+    const r = this.records.find(item => item.outputPath === target.path && item.sourcePath === file.path);
+    const changed = r?.sourceHash ? await fingerprint(raw) !== r.sourceHash : null;
+    const edited = r?.outputHash ? await fingerprint(await this.app.vault.read(target)) !== r.outputHash : false;
+    const lines = [target.path,
+      changed ? '原文已更新，可以用新原文更新这份译文。'
+        : changed === false ? '原文没有变化，可直接打开已有译文。' : '可直接打开，或用当前原文更新这份译文。'];
+    if (edited) lines.push('这份译文改过，更新会覆盖这些改动。');
+    const open = ['open', '打开已有译文'], update = ['update', '更新译文'];
+    const choice = await choose(this.app, changed ? '原文已更新' : '已有译文', lines,
+      [...(changed ? [update, open] : [open, update]), ['copy', '另存一份'], [null, '取消']]);
+    if (choice === 'open') await this.openNote(target.path);
+    if (choice === 'update') return { target };
+    return choice === 'copy' ? {} : null;
   }
   finished(file, background) {
     if (!background) return new Notice('已生成: ' + file.path.split('/').pop());
@@ -1195,7 +1268,8 @@ module.exports = class QuickZh extends Plugin {
     try {
       const raw = await vault.read(file);
       if (!raw.trim()) return new Notice('笔记为空，没有可翻译的内容。');
-      if (!await this.checkExisting(file, raw) || signal.aborted) return;
+      const plan = await this.checkExisting(file, raw);
+      if (!plan || signal.aborted) return;
       if (!await this.confirmProvider(s, file) || signal.aborted) return;
       if (file.path !== sourcePath || await vault.read(file) !== raw) return new Notice('笔记有变化，请重新开始翻译。');
       task = translationTask(file, controller);
@@ -1212,19 +1286,23 @@ module.exports = class QuickZh extends Plugin {
       const { fm, body } = splitNote(raw);
       const result = await translateNote(fm, body, file.basename, s, ctx);
       await task.waitIfPaused();
-      const zh = (fm ? result.fm + '\n\n' : '') + result.body + '\n';
       const dir = file.parent && file.parent.path && file.parent.path !== '/' ? file.parent.path + '/' : '';
       let base = s.translateFilename && sanitize(result.title) ? sanitize(result.title) : file.basename + ' (中文)';
       if (dir + base + '.md' === file.path) base += ' (中文)';
-      const [sourceHash, left, right] = await Promise.all([raw, body, splitNote(zh).body].map(fingerprint));
       await task.waitIfPaused();
       if (!(vault.getAbstractFileByPath(file.path) instanceof TFile)) throw new Error('原笔记已移走，未保存译文');
-      const newPath = uniquePath(vault, dir, base);
+      const target = plan.target && vault.getAbstractFileByPath(plan.target.path) === plan.target ? plan.target : null;
+      const newPath = target ? target.path : uniquePath(vault, dir, base);
+      const zh = withSource(result.fm, this.sourceLink(file, newPath)) + '\n\n' + result.body + '\n';
+      const [sourceHash, outputHash, pairs] = await Promise.all([
+        fingerprint(raw), fingerprint(zh), pairHashes(body, splitNote(zh).body, result.pairs)]);
       task.close();
       this.tasks?.delete(sourcePath);
-      saved = await vault.create(newPath, zh);
-      this.remember({ sourcePath: file.path, outputPath: newPath, sourceHash, left, right,
-        positions: offsets(body, result.body, result.pairs) });
+      if (target) {
+        await vault.modify(target, zh);
+        saved = target;
+      } else saved = await vault.create(newPath, zh);
+      this.remember({ sourcePath: file.path, outputPath: newPath, sourceHash, outputHash, pairs });
       if (ctx.checkpoint) {
         try { await ctx.checkpoint.clear(); }
         catch (error) { console.warn('[quick-zh] 无法清理翻译断点', error); }
@@ -1232,7 +1310,7 @@ module.exports = class QuickZh extends Plugin {
       if (signal.aborted) return;
       const handled = await preview?.complete(saved);
       if (!handled && workspace.activeLeaf === sourceLeaf && workspace.getActiveFile() === file) {
-        await workspace.getLeaf(true).openFile(saved);
+        await this.openNote(saved.path);
       }
       this.finished(saved, workspace.getActiveFile()?.path !== saved.path);
     } catch (e) {
@@ -1319,4 +1397,4 @@ class QuickZhSettingTab extends PluginSettingTab {
   }
 }
 
-module.exports._test = { compareParagraph, offsets, splitNote, translationTask, fingerprint, chunk, splitLongText, mapConcurrent, sanitize, uniquePath, translateMarkdownText: translateBody, translateBody, translateNote, subscriptionBatches, subscriptionResults, subscriptionBackoff, withRetry, errorStatus, providerConcurrency };
+module.exports._test = { compareParagraph, paragraphBlocks, withSource, splitNote, translationTask, fingerprint, chunk, splitLongText, mapConcurrent, sanitize, uniquePath, translateMarkdownText: translateBody, translateBody, translateNote, subscriptionBatches, subscriptionResults, subscriptionBackoff, withRetry, errorStatus, providerConcurrency };

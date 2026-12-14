@@ -187,7 +187,7 @@ test('after the last batch times out, a new plugin instance sends only the remai
   assert.deepEqual(requests, [[paragraphs.at(-1)]]);
   assert.ok(notices.some(message => /64\s*\/\s*65/.test(message)), 'the restored count is visible before the retry');
   assert.ok(notices.some(message => /65\s*\/\s*65/.test(message)));
-  assert.equal(files.get('Clips/source (中文).md'), paragraphs.map(p => '翻译 ' + p).join('\n\n') + '\n');
+  assert.equal(files.get('Clips/source (中文).md'), '---\n译自: "[[Clips/source]]"\n---\n\n' + paragraphs.map(p => '翻译 ' + p).join('\n\n') + '\n');
 });
 
 test('an edited source starts fresh and a successfully written copy clears the checkpoint', async t => {
@@ -225,7 +225,7 @@ test('a vault write failure retains the complete checkpoint for a save-only retr
   vault.create = create;
   await plugin().run();
   assert.deepEqual(requests, []);
-  assert.equal(files.get('Clips/source (中文).md'), paragraphs.map(p => '翻译 ' + p).join('\n\n') + '\n');
+  assert.equal(files.get('Clips/source (中文).md'), '---\n译自: "[[Clips/source]]"\n---\n\n' + paragraphs.map(p => '翻译 ' + p).join('\n\n') + '\n');
 });
 
 test('Codex rate-limit parser reads its advertised retry time and ignores unrelated diagnostics', () => {
@@ -269,7 +269,7 @@ test('live 429 pauses new work for the advertised interval, retries the failed b
   assert.equal(requests.filter(batch => batch.includes(paragraphs[0])).length, 2);
   assert.equal(requests.filter(batch => batch.includes(paragraphs[32])).length, 1);
   assert.ok(notices.some(message => /限流|429/.test(message)));
-  assert.equal(files.get('Clips/source (中文).md'), paragraphs.map(p => '翻译 ' + p).join('\n\n') + '\n');
+  assert.equal(files.get('Clips/source (中文).md'), '---\n译自: "[[Clips/source]]"\n---\n\n' + paragraphs.map(p => '翻译 ' + p).join('\n\n') + '\n');
 });
 
 test('repeated rate limits do not retry a batch indefinitely', { timeout: 9000 }, async t => {

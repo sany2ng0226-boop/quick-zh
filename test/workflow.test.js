@@ -15,6 +15,7 @@ class Modal {
   close() { this.onClose(); }
   open() {
     this.app.prompts.push(this.titleEl.text);
+    this.app.lines = this.contentEl.children.map(el => el.text).filter(Boolean);
     const answer = this.app.answers.shift();
     if (!answer) return this.close();
     const button = this.contentEl.children.at(-1).children.find(el => el.text === answer);
@@ -46,14 +47,22 @@ async function setup() {
   const vault = {
     getAbstractFileByPath: path => files.find(f => f.path === path),
     read: async f => f.text,
+    getMarkdownFiles: () => files,
     async create(path, text) {
       const file = Object.assign(new TFile(path), {text});
       files.push(file);
       return file;
     },
+    async modify(file, text) { file.text = text; },
+  };
+  // Stands in for Obsidian's index: reads the 译自 property from the file text.
+  const metadataCache = {
+    getFileCache: f => ({ frontmatter: { 译自: f.text.match(/^译自: "(.*)"$/m)?.[1] } }),
+    getFirstLinkpathDest: link => files.find(f => f.path === link + '.md'),
+    fileToLinktext: f => f.path.slice(0, -3),
   };
   const w = { current:source, getActiveFile: () => w.current, getLeaf: () => ({openFile(f) { w.current=f; }}) };
-  const app = { vault, workspace:w, loadLocalStorage:k=>db.get(k), saveLocalStorage:(k,v)=>db.set(k,structuredClone(v)), prompts:[], answers:[] };
+  const app = { vault, metadataCache, workspace:w, loadLocalStorage:k=>db.get(k), saveLocalStorage:(k,v)=>db.set(k,structuredClone(v)), prompts:[], answers:[] };
   async function start() {
     const plugin = new Plugin();
     plugin.app = app;
@@ -91,28 +100,81 @@ test('repeat opens the saved copy across reload without a new request, explicit 
   assert.equal(w.current,old);
   assert.equal(requests,before);
   w.current=source;
-  app.answers.push('重新翻译并另存');
+  app.answers.push('另存一份');
   await reloaded.run();
   assert.equal(files.length,3);
   assert.equal(files[2].path,'Source (中文) 1.md');
   assert.deepEqual(app.prompts,['翻译前确认','已有译文','已有译文']);
 });
 
-test('paragraph lookup tracks renames and rejects stale positions',async () => {
+test('translation links back to its source and survives renames',async () => {
   const {p,app,files,source} = await setup();
   app.answers.push('开始翻译');
   await p.run();
   const out=files[1];
+  assert.equal(out.text,'---\ntags: [a]\n译自: "[[Source]]"\n---\n\n译First\n\n译Next\n');
   source.path='Renamed.md';
   p.updatePaths(source,'Source.md');
   const result=await p.translationFor(out);
   assert.equal(result.sourcePath,'Renamed.md');
   assert.deepEqual(result.pairs.map(t=>t.source),['First','Next']);
   assert.deepEqual(result.pairs.map(t=>t.translation),['译First','译Next']);
-  out.text+=' changes';
-  assert.deepEqual((await p.translationFor(out)).pairs,[]);
   p.updatePaths(source);
   assert.equal(await p.translationFor(out),null);
+});
+
+test('editing one paragraph keeps the others matched',async () => {
+  const {p,app,files,source} = await setup();
+  source.text='First\n\nMiddle\n\nNext';
+  app.answers.push('开始翻译');
+  await p.run();
+  const out=files[1];
+  out.text=out.text.replace('译Next','译Next 改过');
+  assert.deepEqual((await p.translationFor(out)).pairs.map(t=>t.source),['First','Middle','Next']);
+  out.text=out.text.replace('译First\n\n','译First\n\n我加的说明\n\n');
+  assert.deepEqual((await p.translationFor(out)).pairs.map(t=>t.source),['First',null,'Middle',null]);
+});
+
+test('another device finds the translation through its 译自 property',async () => {
+  const {p,start,app,w,db,files,source} = await setup();
+  app.answers.push('开始翻译');
+  await p.run();
+  db.clear();
+  const fresh=await start();
+  assert.equal(fresh.sourceOf(files[1]),source);
+  assert.deepEqual((await fresh.translationFor(files[1])).pairs.map(t=>t.source),['First','Next']);
+  w.current=source;
+  app.answers.push('打开已有译文');
+  await fresh.run();
+  assert.equal(w.current,files[1]);
+  assert.equal(files.length,2);
+});
+
+test('an updated source can refresh the existing translation in place',async () => {
+  const {p,app,w,files,source} = await setup();
+  app.answers.push('开始翻译');
+  await p.run();
+  source.text=source.text.replace('Next','Later');
+  w.current=source;
+  app.answers.push('更新译文');
+  await p.run();
+  assert.equal(files.length,2);
+  assert.match(files[1].text,/译Later/);
+  assert.equal(app.prompts.at(-1),'原文已更新');
+});
+
+test('updating warns when the translation was edited by hand',async () => {
+  const {p,app,w,files,source} = await setup();
+  app.answers.push('开始翻译');
+  await p.run();
+  w.current=source;
+  await p.run();
+  assert.ok(!app.lines.some(line => line.includes('改过')));
+  files[1].text+='\n我的批注\n';
+  await p.run();
+  assert.equal(app.prompts.at(-1),'已有译文');
+  assert.ok(app.lines.some(line => line.includes('这份译文改过')));
+  assert.equal(files.length,2);
 });
 
 test('opening an existing translation focuses its already open tab', async () => {

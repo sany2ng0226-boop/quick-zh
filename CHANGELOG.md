@@ -5,7 +5,10 @@
 - Preserve Obsidian links, embeds, relative Markdown destinations and formatting while translating visible text.
 - Confirm each provider on first use. Offer existing translations before making another copy.
 - Pause, resume or cancel from the progress notice. Keep focus on the current note when a background translation finishes.
-- Replace subscription previews with the saved note in the same tab and compare translated paragraphs against the original using a local index.
+- Replace subscription previews with the saved note in the same tab and compare translated paragraphs against the original.
+- Record the source note in a `译自` property, so existing translations and paragraph comparison also work on other devices and for synced notes.
+- Match paragraphs individually: editing one paragraph no longer disables comparison for the whole note.
+- Offer to update the existing translation in place when the source changes, with a warning if the translation was edited by hand.
 
 ## 0.7.3
 

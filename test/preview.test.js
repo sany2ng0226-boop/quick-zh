@@ -199,25 +199,29 @@ test('paragraph comparison resolves repeated text by editor cursor and opens the
   assert.deepEqual(opened, [source]);
 });
 
-test('comparison can use a reading-view selection', async () => {
+test('comparison can use a reading-view selection without Markdown markers', async () => {
   const { plugin, source, output, workspace } = await fixture();
   workspace.activeLeaf.view = { file: output, getMode: () => 'preview',
-    containerEl: { ownerDocument: { getSelection: () => '第二' } } };
-  plugin.app.vault.cachedRead = async () => '第一段\n\n第二段';
+    containerEl: { ownerDocument: { getSelection: () => '第二 段' } } };
+  plugin.app.vault.cachedRead = async () => '第一段\n\n**第二**段';
   plugin.translationFor = async () => ({ sourcePath: source.path, pairs: [
-    { source: 'One', translation: '第一段' }, { source: 'Two', translation: '第二段' },
+    { source: 'One', translation: '第一段' }, { source: 'Two', translation: '**第二**段' },
   ] });
   await QuickZh._test.compareParagraph(plugin);
   assert.equal(plugin.app.modal.contentEl.children[1].textContent, 'Two');
 });
 
-test('changed notes offer the source instead of a stale paragraph', async () => {
+test('a paragraph without a match still offers the source', async () => {
   const { plugin, source, output, workspace, opened } = await fixture();
-  workspace.activeLeaf.view = { file: output };
-  plugin.translationFor = async () => ({ sourcePath: source.path, pairs: [] });
+  workspace.activeLeaf.view = { file: output, getMode: () => 'preview',
+    containerEl: { ownerDocument: { getSelection: () => '新加' } } };
+  plugin.app.vault.cachedRead = async () => '第一段\n\n新加的一段';
+  plugin.translationFor = async () => ({ sourcePath: source.path, pairs: [
+    { source: 'One', translation: '第一段' }, { source: null, translation: '新加的一段' },
+  ] });
   await QuickZh._test.compareParagraph(plugin);
   const { modal } = plugin.app;
-  assert.match(modal.contentEl.children[0].textContent, /已修改/);
+  assert.match(modal.contentEl.children[0].textContent, /找不到对应的原文段落/);
   await modal.contentEl.children.at(-1).onclick();
   assert.deepEqual(opened, [source]);
 });

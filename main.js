@@ -1129,8 +1129,10 @@ module.exports = class QuickZh extends Plugin {
     if (!(file instanceof TFile)) return new Notice('笔记已移动或删除。');
     const w = this.app.workspace;
     const leaf = w.getLeavesOfType?.('markdown').find(l => l.view.file?.path === path);
-    if (leaf) await w.revealLeaf(leaf);
-    else await w.getLeaf(true).openFile(file);
+    if (leaf) {
+      await w.revealLeaf(leaf);
+      w.setActiveLeaf(leaf, { focus: true });
+    } else await w.getLeaf(true).openFile(file);
   }
   async confirmProvider(s, file) {
     const engine = engineLabel(s);

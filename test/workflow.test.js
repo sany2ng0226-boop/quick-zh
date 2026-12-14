@@ -114,3 +114,18 @@ test('paragraph lookup tracks renames and rejects stale positions',async () => {
   p.updatePaths(source);
   assert.equal(await p.translationFor(out),null);
 });
+
+test('opening an existing translation focuses its already open tab', async () => {
+  const {p, app, w, files, source} = await setup();
+  app.answers.push('开始翻译');
+  await p.run();
+  w.current = source;
+  const leaf = { view: { file: files[1] } };
+  w.getLeavesOfType = () => [leaf];
+  w.getLeaf = () => assert.fail('unexpected new tab');
+  w.revealLeaf = async () => {};
+  w.setActiveLeaf = target => { w.current = target.view.file; };
+  app.answers.push('打开已有译文');
+  await p.run();
+  assert.equal(w.current, files[1]);
+});

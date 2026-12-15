@@ -343,6 +343,22 @@ for (const provider of ['google', 'deepl', 'deepseek', 'openai', 'claude']) {
   });
 }
 
+test('preview shows the opening immediately, then groups three paragraphs and flushes the tail', async t => {
+  const chunks = [];
+  const blocks = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth'];
+  const body = blocks.join('\n\n');
+  let requests = 0;
+  onRequest = async () => {
+    assert.equal(chunks.length, [0, 1, 1, 1, 2, 2][requests++]);
+  };
+  t.after(() => { onRequest = undefined; });
+  const result = await QuickZh._test.translateNote('', body, '', { provider: 'openai', openaiKey: 'stub', openaiConcurrency: 1 }, {
+    onPreview(delta) { chunks.push(delta); },
+  });
+  assert.deepEqual(chunks, ['First\n\n', 'Second\n\nThird\n\nFourth\n\n', 'Fifth\n\nSixth']);
+  assert.equal(result.body, body);
+});
+
 test('service errors use actionable messages without echoing the response body', () => {
   const { failureMessage } = QuickZh._test;
   for (const [status, hint] of [[401,'Key'], [403,'权限'], [429,'并发'], [456,'额度'], [503,'稍后']]) {

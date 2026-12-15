@@ -681,20 +681,20 @@ async function translateNote(fm, body, basename, s, ctx) {
   const texts = [...jobs.keys()];
   const values = [...jobs.values()];
   const asMarkdown = piece => typeof piece === 'string' ? piece : piece.translated;
-  let ready = 0, emitted = 0, paragraph = 0;
+  let ready = 0, readyParagraphs = 0, shownParagraphs = 0;
   let rendering = Promise.resolve();
   function receive(start, rows) {
     rows.forEach((text, i) => { values[start + i].translated = text; });
     // A later concurrent batch can finish first. Only emit complete paragraphs before the first gap.
     while (ready < pieces.length && (typeof pieces[ready] === 'string' || pieces[ready].translated)) ready++;
-    const from = emitted;
-    while (paragraph < paragraphs.length && paragraphs[paragraph].end <= ready) {
-      emitted = paragraphs[paragraph++].end;
-    }
-    if (emitted > from) {
-      const delta = pieces.slice(from, emitted).map(asMarkdown).join('');
-      rendering = rendering.then(() => ctx.onPreview(delta, title?.translated || basename));
-    }
+    while (readyParagraphs < paragraphs.length && paragraphs[readyParagraphs].end <= ready) readyParagraphs++;
+    const pending = readyParagraphs - shownParagraphs;
+    if (!pending || (shownParagraphs && pending < 3 && readyParagraphs < paragraphs.length)) return rendering;
+    const from = shownParagraphs ? paragraphs[shownParagraphs - 1].end : 0;
+    const end = paragraphs[readyParagraphs - 1].end;
+    shownParagraphs = readyParagraphs;
+    const delta = pieces.slice(from, end).map(asMarkdown).join('');
+    rendering = rendering.then(() => ctx.onPreview(delta, title?.translated || basename));
     return rendering;
   }
   const preview = progressive && paragraphs.length ? {

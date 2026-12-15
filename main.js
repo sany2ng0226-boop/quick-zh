@@ -477,7 +477,8 @@ async function translateWithSubscription(texts, ctx = {}, preview) {
   function progress() {
     const remaining = Math.ceil((retryAt - Date.now()) / 1000);
     ctx.progress = '已保存 ' + completed + '/' + texts.length;
-    report(completed, remaining > 0 ? 'Codex 限流，' + remaining + ' 秒后重试' : '');
+    const waiting = active.size && completed < texts.length ? '正在等待 Codex 返回' : '';
+    report(completed, remaining > 0 ? 'Codex 限流，' + remaining + ' 秒后重试' : waiting);
   }
   progress();
   if (!pending.length) { await waitForTranslation(ctx); return results.flat(); }
@@ -681,20 +682,20 @@ async function translateNote(fm, body, basename, s, ctx) {
   const texts = [...jobs.keys()];
   const values = [...jobs.values()];
   const asMarkdown = piece => typeof piece === 'string' ? piece : piece.translated;
-  let ready = 0, emitted = 0, paragraph = 0;
+  let ready = 0, readyParagraphs = 0, shownParagraphs = 0;
   let rendering = Promise.resolve();
   function receive(start, rows) {
     rows.forEach((text, i) => { values[start + i].translated = text; });
     // A later concurrent batch can finish first. Only emit complete paragraphs before the first gap.
     while (ready < pieces.length && (typeof pieces[ready] === 'string' || pieces[ready].translated)) ready++;
-    const from = emitted;
-    while (paragraph < paragraphs.length && paragraphs[paragraph].end <= ready) {
-      emitted = paragraphs[paragraph++].end;
-    }
-    if (emitted > from) {
-      const delta = pieces.slice(from, emitted).map(asMarkdown).join('');
-      rendering = rendering.then(() => ctx.onPreview(delta, title?.translated || basename));
-    }
+    while (readyParagraphs < paragraphs.length && paragraphs[readyParagraphs].end <= ready) readyParagraphs++;
+    const pending = readyParagraphs - shownParagraphs;
+    if (!pending || (shownParagraphs && pending < 3 && readyParagraphs < paragraphs.length)) return rendering;
+    const from = shownParagraphs ? paragraphs[shownParagraphs - 1].end : 0;
+    const end = paragraphs[readyParagraphs - 1].end;
+    shownParagraphs = readyParagraphs;
+    const delta = pieces.slice(from, end).map(asMarkdown).join('');
+    rendering = rendering.then(() => ctx.onPreview(delta, title?.translated || basename));
     return rendering;
   }
   const preview = progressive && paragraphs.length ? {
@@ -864,13 +865,30 @@ function noticeButton(parent, label, action) {
 
 function translationTask(file, controller) {
   const { signal } = controller;
-  let status, pauseButton, meter, panel, paused, resume, last = '正在准备…';
+  let status, pauseButton, meter, spinner, spin, panel, paused, resume, percent;
+  let last = '正在准备…';
   if (typeof document !== 'undefined') {
     const fragment = document.createDocumentFragment();
     panel = fragment.createDiv();
     panel.onclick = event => event.stopPropagation();
     panel.createEl('strong', { text: file.basename });
-    status = panel.createDiv();
+    const activity = panel.createDiv();
+    activity.style.display = 'flex';
+    activity.style.alignItems = 'center';
+    activity.style.gap = 'var(--size-4-2)';
+    spinner = activity.createSpan();
+    spinner.setAttribute('aria-hidden', 'true');
+    spinner.style.flex = '0 0 1em';
+    spinner.style.height = '1em';
+    spinner.style.boxSizing = 'border-box';
+    spinner.style.border = '2px solid var(--text-muted)';
+    spinner.style.borderTopColor = 'var(--interactive-accent)';
+    spinner.style.borderRadius = '50%';
+    if (!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      spin = spinner.animate?.([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+        { duration: 850, iterations: Infinity });
+    }
+    status = activity.createDiv();
     status.setText(last);
     meter = panel.createEl('progress');
     meter.max = 100;
@@ -897,11 +915,20 @@ function translationTask(file, controller) {
   }
   function render() {
     const text = paused ? '已暂停 · 已发出的请求可能继续完成' : last;
-    if (status) status.setText(text);
-    else notice.setMessage(text);
+    if (status) {
+      status.setText(text);
+      spinner.hidden = !!paused || percent === 100;
+      if (spinner.hidden) spin?.pause();
+      else spin?.play();
+    } else notice.setMessage(text);
   }
   let closed = false;
-  function close() { if (!closed) notice.hide(); closed = true; }
+  function close() {
+    if (closed) return;
+    closed = true;
+    spin?.cancel();
+    notice.hide();
+  }
   signal.addEventListener('abort', () => { resume?.(); close(); }, { once: true });
   return {
     close, toggle, isPaused: () => !!paused,
@@ -912,7 +939,10 @@ function translationTask(file, controller) {
     onProgress(message, info) {
       if (signal.aborted) return;
       last = message;
-      if (meter && Number.isFinite(info?.percent)) meter.value = info.percent;
+      if (Number.isFinite(info?.percent)) {
+        percent = info.percent;
+        if (meter) meter.value = percent;
+      }
       render();
     },
   };
@@ -1638,13 +1668,12 @@ class QuickZhSettingTab extends PluginSettingTab {
     const s = this.plugin.settings;
     const save = () => this.plugin.saveSettings();
 
-    new Setting(c).setName('翻译引擎').setDesc('按所选引擎使用免费服务、API Key 或本机 Codex 的 ChatGPT 订阅')
+    new Setting(c).setName('翻译引擎').setDesc('默认使用 Google 免费翻译。')
       .addDropdown(d => {
-        d.addOption('google', 'Google（免费）');
+        d.addOption('google', 'Google（免费）').addOption('deepl', 'DeepL')
+          .addOption('deepseek', 'DeepSeek').addOption('openai', 'OpenAI').addOption('claude', 'Claude');
         if (Platform?.isDesktopApp && Platform.isMacOS) d.addOption('subscription', 'ChatGPT 订阅（Codex）');
-        return d.addOption('deepl', 'DeepL').addOption('deepseek', 'DeepSeek')
-        .addOption('openai', 'OpenAI').addOption('claude', 'Claude')
-        .setValue(s.provider).onChange(v => { s.provider = v; save(); this.display(); });
+        return d.setValue(s.provider).onChange(v => { s.provider = v; save(); this.display(); });
       });
 
     new Setting(c).setName('译文文件夹').setDesc('留空与原文放在一起，填 / 放在库根目录。更新译文时保留原位置。')

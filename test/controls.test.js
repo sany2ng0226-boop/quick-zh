@@ -9,6 +9,7 @@ const hash = text => require('node:crypto').createHash('sha256').update(text).di
 class Element {
   constructor(text) { this.text = text; this.children = []; this.style = {}; }
   setText(text) { this.text = text; }
+  setAttribute() {}
   addClass() {}
   createEl(tag, options) {
     const child = new Element(options?.text);
@@ -16,6 +17,7 @@ class Element {
     return child;
   }
   createDiv(options) { return this.createEl('div', options); }
+  createSpan(options) { return this.createEl('span', options); }
   click() {
     let stopped = false;
     this.onclick({ stopPropagation() { stopped = true; } });
@@ -49,11 +51,18 @@ test('progress text consumes clicks, pause, resume and collapse remain usable', 
   const panel = last.message.children[0];
   assert.equal(panel.click(), true);
   assert.ok(!last.hidden);
+  const [spinner] = panel.children[1].children;
+  task.onProgress('正在等待 Codex 返回', { percent: 0 });
+  assert.equal(spinner.hidden, false);
   const [pause, cancel, collapse] = panel.children.at(-1).children;
   pause.click();
   assert.ok(task.isPaused());
+  assert.equal(spinner.hidden, true);
   pause.click();
   assert.ok(!task.isPaused());
+  assert.equal(spinner.hidden, false);
+  task.onProgress('已译完', { percent: 100 });
+  assert.equal(spinner.hidden, true);
   collapse.click();
   assert.ok(last.hidden);
   assert.ok(!controller.signal.aborted);

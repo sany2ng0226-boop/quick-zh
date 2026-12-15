@@ -1182,7 +1182,7 @@ function registerPreview(plugin) {
       this.showFileAction('翻译完成', '打开正式译文', path);
     }
     showResume(cancelled = false) {
-      this.showFileAction(cancelled ? '已取消，未写入译文。断点状态请查看通知。' : '回到原文后，再点「译」可重试。', '打开原文', this.sourcePath);
+      this.showFileAction(cancelled ? '已取消，未写入译文。断点状态请查看通知。' : '回到原文后，用刚才的翻译命令重试。', '打开原文', this.sourcePath);
     }
   }
   plugin.registerView(PREVIEW_TYPE, leaf => new TranslationPreview(leaf));
@@ -1328,7 +1328,7 @@ module.exports = class QuickZh extends Plugin {
       } catch { return new Notice('已取消，无法核对断点。可用「清理本库翻译断点」检查。'); }
     }
     if (!saved) return new Notice('已取消翻译，未写入译文。');
-    const text = '已取消，已完成批次保留在本机。回到原文再点「译」可续翻。';
+    const text = '已取消，已完成批次保留在本机。回到原文，在命令面板搜索 Codex，选择「仅本次用本机 Codex 翻译」续翻。';
     if (typeof document === 'undefined') return new Notice(text);
     const panel = document.createDocumentFragment();
     panel.createDiv({ text });
@@ -1619,7 +1619,7 @@ module.exports = class QuickZh extends Plugin {
       if (signal.aborted) {
         if (!this.unloading) await this.cancelled(ctx, sourcePath);
       } else {
-        const resume = ctx?.progress && ctx.checkpoint ? '。' + ctx.progress + '，再点「译」可继续' : '';
+        const resume = ctx?.progress && ctx.checkpoint ? '。' + ctx.progress + '，请回到原文，在命令面板搜索 Codex，选择「仅本次用本机 Codex 翻译」继续' : '';
         new Notice('翻译失败 (' + engineLabel(s) + '): ' + failureMessage(e) + resume, 10000);
         console.error('[quick-zh]', engineLabel(s), errorStatus(e));
       }

@@ -90,7 +90,8 @@ test('cancellation reports saved batches, scoped cleanup preserves other version
   const old = await save(note, hash('old'));
   const extra = await save(note, batch, 'keep.md');
   await plugin.cancelled(ctx, 'a.md');
-  assert.match(last.message, /续翻/);
+  assert.match(last.message, /仅本次用本机 Codex 翻译.*续翻/);
+  assert.doesNotMatch(last.message, /「译」/);
   await plugin.clearCheckpoints(ctx.checkpoint, 'a.md');
   await fs.access(file);
   plugin.app.choice = 1;

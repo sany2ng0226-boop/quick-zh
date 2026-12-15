@@ -1,9 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
-- Keep Obsidian's own reading menu for links, images and embeds, and on mobile.
-- Offer a one-note Codex command and a login check on macOS. Keep the saved translation provider unchanged for one-off use.
+### Changes since 0.6.0
+
+- Read translated paragraphs as they arrive. Pause, resume, cancel or minimize progress without losing your place.
+- Compare a paragraph with its source from the reading or editing menu. Links, tags, images, embeds and mobile gestures keep their normal menus.
+- Follow the `译自` property back to the original, update an existing translation or save a new copy in a chosen folder.
+- Check missing API keys before sending text. Review the provider and destination on first use.
+- Optionally use a locally installed Codex CLI on macOS for one note or as the selected provider. Local checkpoints allow interrupted translations to resume.
+
+### Upgrading
+
+Existing provider settings are retained. New installations default to Google. Older translations without a `译自` link are not automatically associated with their sources. Check for an existing file before making another copy.
 
 ## 0.8.1
 

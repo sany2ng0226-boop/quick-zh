@@ -1,9 +1,9 @@
 {
   "id": "quick-zh",
   "name": "Quick Chinese Translate",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "minAppVersion": "0.15.0",
-  "description": "Translate Markdown notes into Chinese with Google by default, API providers, or optional local Codex CLI on macOS. Choose Codex for one note without changing defaults.",
+  "description": "Translate Markdown notes into Chinese, preview paragraphs as they finish, and compare translated passages with the original.",
   "author": "jack",
   "authorUrl": "https://github.com/sany2ng0226-boop",
   "isDesktopOnly": false

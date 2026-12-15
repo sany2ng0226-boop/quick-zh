@@ -405,3 +405,16 @@ test('single-note override preserves the selected provider and asks for no API k
   assert.equal(files.size, 2);
   assert.equal(p.settings.provider, 'deepl');
 });
+
+test('a failed one-note translation points back to Codex when Google is saved', async t => {
+  const {plugin, source, files} = await fixture(t, 33);
+  const p = plugin();
+  p.settings.provider = 'google';
+  t.mock.method(console, 'error', () => {});
+  mockCodex(t, (texts, done) => done(texts.length === 1 ? timeout() : null));
+  await p.run({onceFile: source});
+  assert.equal(files.size, 1);
+  assert.equal(p.settings.provider, 'google');
+  assert.ok(notices.some(text => /仅本次用本机 Codex 翻译/.test(text)));
+  assert.ok(notices.every(text => !/再点「译」/.test(text)));
+});

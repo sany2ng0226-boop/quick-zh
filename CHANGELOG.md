@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.1
+
+- Preview completed paragraphs in order for all translation providers.
+- Compare paragraphs from the reading view context menu.
+- Open settings for missing API keys and explain service errors.
+- Keep progress visible on text clicks and provide a minimize button.
+- Show saved progress on cancellation and let users clear local subscription checkpoints.
+- Distinguish updates from new copies, protect concurrent edits and support a custom translation folder.
+
 ## 0.8.0
 
 - Preserve Obsidian links, embeds, relative Markdown destinations and formatting while translating visible text.

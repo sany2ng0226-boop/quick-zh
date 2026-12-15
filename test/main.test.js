@@ -14,6 +14,9 @@ Module._load = function (request, parent, isMain) {
         const { url, body } = request;
         capturedRequests.push(request);
         if (onRequest) await onRequest(request);
+        if (url.endsWith('/v2/translate')) {
+          return { json: { translations: [{ text: new URLSearchParams(body).get('text') }] } };
+        }
         if (url.endsWith('/v1/messages')) {
           const text = JSON.parse(body).messages[0].content;
           return { status: 200, json: { content: [{ type: 'text', text }] } };
@@ -317,4 +320,36 @@ test('title and description share the note queue and unrelated metadata stays lo
   const out = await QuickZh._test.translateNote(fm, 'Body', 'Original', { provider: 'google', targetLang: 'zh-CN', translateFilename: true });
   assert.deepEqual(out, { fm, body: 'Body', title: 'Title', pairs: [{ source: 'Body', translation: 'Body' }] });
   assert.deepEqual(capturedRequests.map(r => new URL(r.url).searchParams.get('q')), ['Title', 'Body']);
+});
+
+for (const provider of ['google', 'deepl', 'deepseek', 'openai', 'claude']) {
+  test(provider + ' emits ordered paragraphs before completion without repeating requests', async t => {
+    const body = 'First\n\nSecond\n\nThird\n\nFirst';
+    const chunks = [];
+    let count = 0;
+    onRequest = async () => {
+      count++;
+      if (count === 1 || count === 3) await new Promise(resolve => setTimeout(resolve, 10));
+    };
+    t.after(() => { onRequest = undefined; });
+    const settings = { provider, [provider + 'Key']: 'stub', [provider + 'Concurrency']: 2 };
+    const result = await QuickZh._test.translateNote('', body, '', settings, {
+      onPreview(delta) { chunks.push(delta); },
+    });
+    assert.equal(count, 3);
+    assert.equal(chunks.join(''), body);
+    assert.equal(result.body, body);
+    assert.ok(chunks.length > 1);
+  });
+}
+
+test('service errors use actionable messages without echoing the response body', () => {
+  const { failureMessage } = QuickZh._test;
+  for (const [status, hint] of [[401,'Key'], [403,'权限'], [429,'并发'], [456,'额度'], [503,'稍后']]) {
+    const message = failureMessage({status, message:'private'});
+    assert.ok(message.includes(hint));
+    assert.ok(!message.includes('private'));
+  }
+  assert.match(failureMessage(new Error('Request failed, status 401')), /Key/);
+  assert.match(failureMessage(new Error('net::ERR_NETWORK_CHANGED')), /网络/);
 });

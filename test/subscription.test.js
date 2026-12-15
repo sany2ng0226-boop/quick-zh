@@ -55,7 +55,10 @@ async function fixture(t, count = 65) {
       files.set(name, content);
       return new TFile(name);
     },
-    getAbstractFileByPath: name => files.has(name) ? new TFile(name) : null,
+    getAbstractFileByPath: name => {
+      if (!files.has(name)) return null;
+      return name === source.path ? source : new TFile(name);
+    },
   };
   const workspace = { getActiveFile: () => source, getLeaf: () => ({ openFile: async () => {} }) };
   function plugin() {

@@ -4,6 +4,7 @@ addIcon('quick-zh-icon', '<text x="50" y="74" font-size="78" text-anchor="middle
 
 const DEFAULTS = {
   provider: 'google',      // google | deepl | deepseek | openai | claude; llm is legacy-only
+  outputFolder: '',
   googleConcurrency: 3,
   targetLang: 'zh-CN',     // google/llm 用；deepl 固定 ZH
   translateFilename: true, // 把文件名也翻成中文（= Obsidian 大标题）
@@ -279,13 +280,62 @@ function subscriptionBackoff(line) {
   return Math.ceil(Number(match[1]) * scale);
 }
 
+function checkpointStore(vaultPath) {
+  const path = require('path'), crypto = require('crypto');
+  const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+  return {
+    root: path.join(require('os').homedir(), 'Library', 'Application Support', 'obsidian', 'quick-zh', 'checkpoints'),
+    owner: '.vault-' + hash(vaultPath || ''),
+    noteId: file => hash(vaultPath + '\0' + file),
+    hash,
+  };
+}
+
+// Old checkpoints have no vault marker. Only claim them when a current note matches the salted path.
+async function checkpointFiles(vaultPath, files, only) {
+  const fs = require('fs').promises, path = require('path');
+  const { root, owner, noteId } = checkpointStore(vaultPath);
+  const known = new Set(files.map(file => noteId(file.path)));
+  const keys = /^[a-f0-9]{64}$/;
+  async function entries(dir) {
+    try {
+      if (!(await fs.lstat(dir)).isDirectory()) return [];
+      return await fs.readdir(dir, { withFileTypes: true });
+    } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  }
+  const result = [];
+  for (const note of await entries(root)) {
+    if (!note.isDirectory() || !keys.test(note.name) || (only && only.note !== note.name)) continue;
+    const dir = path.join(root, note.name);
+    const groups = await entries(dir);
+    if (!known.has(note.name) && !groups.some(e => e.name === owner && e.isFile())) continue;
+    for (const group of groups) {
+      if (!group.isDirectory() || !keys.test(group.name) || (only && only.batch !== group.name)) continue;
+      const folder = path.join(dir, group.name);
+      for (const e of await entries(folder)) {
+        if (e.isFile() && /^(?:\d+|retry-at)\.json$/.test(e.name)) result.push(path.join(folder, e.name));
+      }
+    }
+  }
+  return result;
+}
+
+async function removeCheckpointFiles(files) {
+  const fs = require('fs').promises, path = require('path');
+  for (const file of files) await fs.unlink(file);
+  for (const folder of new Set(files.map(file => path.dirname(file)))) {
+    try { await fs.rmdir(folder); }
+    catch (error) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error; }
+  }
+}
+
 function subscriptionCheckpoint(vaultPath, filePath, batches) {
   const fs = require('fs').promises, path = require('path'), crypto = require('crypto');
-  const hash = value => crypto.createHash('sha256').update(value).digest('hex');
-  const folder = path.join(require('os').homedir(), 'Library', 'Application Support', 'obsidian',
-    'quick-zh', 'checkpoints', hash(vaultPath + '\0' + filePath),
-    hash(JSON.stringify([1, SUBSCRIPTION_PROMPT, batches])));
+  const { root, owner, noteId, hash } = checkpointStore(vaultPath);
+  const note = noteId(filePath), batch = hash(JSON.stringify([1, SUBSCRIPTION_PROMPT, batches]));
+  const folder = path.join(root, note, batch);
   return {
+    note, batch,
     async exists() {
       try { return (await fs.stat(folder)).isDirectory(); }
       catch (error) { if (error.code === 'ENOENT') return false; throw error; }
@@ -296,6 +346,10 @@ function subscriptionCheckpoint(vaultPath, filePath, batches) {
     },
     async write(name, data) {
       await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+      if (vaultPath) {
+        try { await fs.writeFile(path.join(root, note, owner), '', { flag: 'wx', mode: 0o600 }); }
+        catch (error) { if (error.code !== 'EEXIST') throw error; }
+      }
       const target = path.join(folder, name);
       const tmp = target + '.' + crypto.randomUUID() + '.tmp';
       try {
@@ -303,7 +357,9 @@ function subscriptionCheckpoint(vaultPath, filePath, batches) {
         await fs.rename(tmp, target);
       } finally { await fs.rm(tmp, { force: true }); }
     },
-    clear: () => fs.rm(folder, { recursive: true, force: true }),
+    async clear() {
+      await removeCheckpointFiles(await checkpointFiles(vaultPath, [{ path: filePath }], { note, batch }));
+    },
   };
 }
 
@@ -366,6 +422,7 @@ async function translateWithSubscription(texts, ctx = {}, preview) {
       if (await oldCache.exists()) { cache = oldCache; batches = older; break; }
     }
   }
+  ctx.checkpoint = cache;
   const results = new Array(batches.length);
   const pending = [];
   const offsets = [];
@@ -380,7 +437,6 @@ async function translateWithSubscription(texts, ctx = {}, preview) {
       completed += batch.length;
     } else pending.push(i);
   }
-  ctx.checkpoint = cache;
   if (preview) {
     for (const [i, saved] of results.entries()) {
       if (!saved) continue;
@@ -477,7 +533,7 @@ function sanitize(name) {
 async function translateNote(fm, body, basename, s, ctx) {
   const pieces = [];
   const jobs = new Map();
-  const progressive = s.provider === 'subscription' && typeof ctx?.onPreview === 'function';
+  const progressive = typeof ctx?.onPreview === 'function';
   const paragraphs = [];
   let paragraphStart = 0;
   function finishParagraph() {
@@ -572,7 +628,8 @@ async function translateNote(fm, body, basename, s, ctx) {
         else {
           pieces.push(link.startsWith('!') ? '![' : '[');
           addMarkdown(label);
-          pieces.push('](' + text.slice(pattern.lastIndex, end));
+          const destination = text.slice(pattern.lastIndex, end - 1);
+          pieces.push('](' + (ctx?.relocate ? ctx.relocate(destination) : destination) + ')');
           pattern.lastIndex = end;
         }
       } else {
@@ -626,7 +683,14 @@ async function translateNote(fm, body, basename, s, ctx) {
   } : null;
   const translated = s.provider === 'subscription'
     ? await translateWithSubscription(texts, ctx, preview)
-    : await mapConcurrent(texts, providerConcurrency(s), part => translate(part, s, ctx), ctx);
+    : await mapConcurrent(texts, providerConcurrency(s), async (part, index) => {
+      const value = await translate(part, s, ctx);
+      if (preview) {
+        await waitForTranslation(ctx);
+        await preview.receive(index, [value]);
+      }
+      return value;
+    }, ctx);
   texts.forEach((text, index) => { jobs.get(text).translated = translated[index]; });
   for (const { index, name, value } of fields) lines[index] = name + ': ' + JSON.stringify(value.translated);
   const pairs = [];
@@ -683,6 +747,58 @@ async function mapConcurrent(items, limit, worker, ctx = {}) {
   }
 }
 
+function failureMessage(error) {
+  const message = error?.message || '';
+  const status = errorStatus(error) || Number(message.match(/status[: ]+(\d{3})/i)?.[1]);
+  if (status === 401 || status === 403) return '服务拒绝访问，请检查 API Key 和模型权限。';
+  if (status === 402 || status === 456) return '翻译额度不足，请检查服务商账户余额或配额。';
+  if (status === 429) return '请求过多，请稍后重试，或在设置中降低并发数。';
+  if (status >= 500) return '翻译服务暂时不可用，请稍后重试。';
+  if (status >= 400) return '请求未被接受，请检查引擎和模型设置。';
+  if (/network|timeout|timed out|fetch|net::|ECONN|ENOTFOUND/i.test(message)) return '无法连接翻译服务，请检查网络后重试。';
+  return message || '请检查设置后重试。';
+}
+
+function outputDirectory(file, folder) {
+  const path = folder?.trim();
+  if (!path) return file.path.slice(0, file.path.lastIndexOf('/') + 1);
+  if (path === '/') return '';
+  const parts = path.replace(/\/$/, '').split('/');
+  if (parts.some(v => !v || v !== v.trim() || v.startsWith('.') || /[\\:*?"<>|\x00-\x1f]/.test(v)))
+    throw new Error('请在设置中填写库内文件夹，例如「译文/阅读」。');
+  return parts.join('/') + '/';
+}
+
+async function ensureFolder(vault, dir, create) {
+  let path = '';
+  for (const part of dir.split('/').filter(Boolean)) {
+    path = path ? path + '/' + part : part;
+    let entry = vault.getAbstractFileByPath(path);
+    if (!entry && create) {
+      try { entry = await vault.createFolder(path); }
+      catch (error) {
+        entry = vault.getAbstractFileByPath(path);
+        if (!entry) throw error;
+      }
+    }
+    if (entry instanceof TFile) throw new Error('译文文件夹与现有文件重名，请更换目录。');
+  }
+}
+
+// Resolve local Markdown destinations from the original note before changing directories.
+function relocateLink(cache, source, dir, value) {
+  return value.replace(/^(\s*<?)([^#?>\s]+)/, (all, prefix, path) => {
+    if (/^(?:\/|[a-z][\w+.-]*:)/i.test(path)) return all;
+    let decoded;
+    try { decoded = decodeURIComponent(path); } catch { return all; }
+    const target = cache?.getFirstLinkpathDest?.(decoded, source);
+    if (!target) return all;
+    const from = dir.split('/').filter(Boolean), to = target.path.split('/');
+    while (from.length && from[0] === to[0]) { from.shift(); to.shift(); }
+    return prefix + '../'.repeat(from.length) + to.map(v => encodeURIComponent(v).replace(/\(/g,'%28').replace(/\)/g,'%29')).join('/');
+  });
+}
+
 function uniquePath(vault, dir, base) {
   let suffix = 0;
   let path;
@@ -730,7 +846,9 @@ function translationTask(file, controller) {
   const { signal } = controller;
   let status, pauseButton, meter, panel, paused, resume, last = '正在准备…';
   if (typeof document !== 'undefined') {
-    panel = document.createDocumentFragment();
+    const fragment = document.createDocumentFragment();
+    panel = fragment.createDiv();
+    panel.onclick = event => event.stopPropagation();
     panel.createEl('strong', { text: file.basename });
     status = panel.createDiv();
     status.setText(last);
@@ -742,6 +860,8 @@ function translationTask(file, controller) {
     row.style.gap = 'var(--size-4-2)';
     pauseButton = noticeButton(row, '暂停', toggle);
     noticeButton(row, '取消翻译', () => controller.abort());
+    noticeButton(row, '收起', () => notice.hide());
+    panel = fragment;
   }
   const notice = new Notice(panel || last, 0);
   function toggle() {
@@ -828,29 +948,85 @@ function splitNote(raw) {
 
 const PREVIEW_TYPE = 'quick-zh-preview';
 
+// Reading mode shows link labels without Markdown destinations or wiki aliases.
+function visibleLetters(markdown) {
+  return loose(markdown.replace(/!?\[\[([^\]\n]+)\]\]/g, (_, target) => target.split('|').pop())
+    .replace(/!?\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, '$1')
+    .replace(/<\/?[a-z][^>\n]*>/gi, ''));
+}
+
+function readingBlock(blocks, text, shift, selection, reading) {
+  const snippet = loose(reading?.paragraph) || loose(selection);
+  if (!snippet) return -1;
+  const hits = blocks.flatMap((b, i) => visibleLetters(b.text).includes(snippet) ? [i] : []);
+  if (hits.length === 1) return hits[0];
+  const line = reading?.line;
+  if (hits.length && Number.isInteger(line) && line >= 0) {
+    const lines = text.split('\n');
+    if (line < lines.length) {
+      const offset = lines.slice(0, line).reduce((n, value) => n + value.length + 1, 0) - shift;
+      return hits.find(i => blocks[i].start <= offset && offset < blocks[i].end) ?? -1;
+    }
+  }
+  return -1;
+}
+
+function registerReadingMenu(plugin) {
+  const { Menu } = require('obsidian');
+  const sections = new WeakMap();
+  plugin.registerMarkdownPostProcessor((element, ctx) => {
+    const info = ctx.getSectionInfo(element);
+    if (info) sections.set(element, { path: ctx.sourcePath, line: info.lineStart });
+  });
+  const listen = doc => plugin.registerDomEvent(doc, 'contextmenu', event => {
+    if (event.shiftKey || event.defaultPrevented) return;
+    const block = event.target.closest?.('p, li, tr, h1, h2, h3, h4, h5, h6, blockquote');
+    if (!block?.closest('.markdown-reading-view') || block.closest('.markdown-embed')) return;
+    const view = plugin.app.workspace.activeLeaf?.view;
+    const file = view?.file;
+    if (view?.getMode?.() !== 'preview' || !view.containerEl.contains(block) || !file || !plugin.sourceOf(file)) return;
+    const paragraph = block.textContent;
+    if (!loose(paragraph)) return;
+    let node = block;
+    while (node && node !== view.containerEl && !sections.has(node)) node = node.parentElement;
+    const section = sections.get(node);
+    const line = section?.path === file.path ? section.line : undefined;
+    const sel = doc.getSelection();
+    const selection = sel && block.contains(sel.anchorNode) && block.contains(sel.focusNode) ? sel.toString() : '';
+    const menu = new Menu();
+    menu.addItem(item => item.setTitle('查看对应原文').setIcon('languages')
+      .onClick(() => compareParagraph(plugin, { view, file, paragraph, line, selection })));
+    menu.addItem(item => item.setTitle(selection ? '复制' : '复制段落').setIcon('copy')
+      .onClick(() => doc.defaultView.navigator.clipboard.writeText(selection || paragraph)
+        .catch(() => new Notice('复制失败，请选中文字后手动复制。'))));
+    event.preventDefault();
+    event.stopPropagation();
+    menu.showAtMouseEvent(event);
+  }, true);
+  listen(document);
+  plugin.registerEvent(plugin.app.workspace.on('window-open', (_, win) => listen(win.document)));
+}
+
 // pairs follow the translation's paragraph blocks one to one.
-function paragraphAt(pairs, text, offset, selection) {
+function paragraphAt(pairs, text, offset, selection, reading) {
   const body = splitNote(text).body, shift = text.length - body.length;
   const blocks = paragraphBlocks(body);
   if (blocks.length !== pairs.length) return null;
   let index = -1;
   if (offset != null) index = blocks.findIndex(b => offset - shift >= b.start && offset - shift <= b.end);
-  else if (loose(selection)) {
-    // Reading view selections lose Markdown markers, so compare letters and digits only.
-    const hits = blocks.flatMap((b, i) => loose(b.text).includes(loose(selection)) ? [i] : []);
-    if (hits.length === 1) index = hits[0];
-  }
+  else index = readingBlock(blocks, text, shift, selection, reading);
   return index < 0 ? null : pairs[index];
 }
 
-async function compareParagraph(plugin) {
+async function compareParagraph(plugin, reading) {
   const { workspace, vault } = plugin.app;
   const view = workspace.activeLeaf?.view;
   const file = view?.file;
+  if (reading && (reading.view !== view || reading.file !== file)) return;
   if (!file) return new Notice('请先打开已保存的中文译文。');
   const editor = view.getMode?.() === 'preview' ? null : view.editor;
   const offset = editor?.posToOffset(editor.getCursor('from'));
-  const selection = (editor ? editor.getSelection() :
+  const selection = reading?.selection ?? (editor ? editor.getSelection() :
     view.containerEl?.ownerDocument?.getSelection()?.toString())?.trim();
   const text = (editor?.getValue() ?? await vault.cachedRead(file)).replace(/\r\n?/g, '\n');
   const data = await plugin.translationFor(file, text);
@@ -859,7 +1035,7 @@ async function compareParagraph(plugin) {
   const dialog = new Modal(plugin.app);
   dialog.titleEl.setText('段落对照');
   if (data.pairs.length) {
-    const pair = paragraphAt(data.pairs, text, offset, selection);
+    const pair = paragraphAt(data.pairs, text, offset, selection, reading);
     if (!pair) return new Notice(editor ? '请将光标放在译文段落中。' : '请先选中一段译文，重复内容可在编辑视图中定位。');
     if (pair.source == null) {
       dialog.contentEl.createEl('p', { text: '这一段前后有较大改动，找不到对应的原文段落。' });
@@ -980,7 +1156,7 @@ function registerPreview(plugin) {
       this.showFileAction('翻译完成', '打开正式译文', path);
     }
     showResume(cancelled = false) {
-      this.showFileAction(cancelled ? '已取消翻译，已译内容仅供预览。' : '回到原文后，再点「译」可继续。', '打开原文', this.sourcePath);
+      this.showFileAction(cancelled ? '已取消，未写入译文。断点状态请查看通知。' : '回到原文后，再点「译」可重试。', '打开原文', this.sourcePath);
     }
   }
   plugin.registerView(PREVIEW_TYPE, leaf => new TranslationPreview(leaf));
@@ -1002,12 +1178,16 @@ module.exports = class QuickZh extends Plugin {
         }
       }));
     }
+    if (this.registerMarkdownPostProcessor && this.registerDomEvent) registerReadingMenu(this);
     const saved = await this.loadData() || {};
     this.settings = Object.assign({}, DEFAULTS, saved);
     await this.loadSecrets(saved);
     if (ItemView && this.registerView) registerPreview(this);
     this.addRibbonIcon('quick-zh-icon', '翻译当前笔记 → 中文', () => this.run());
     this.addCommand({ id: 'translate-zh', name: '翻译当前笔记 → 中文', callback: () => this.run() });
+    if (Platform?.isDesktopApp && Platform.isMacOS) {
+      this.addCommand({ id: 'clear-checkpoints', name: '清理本库翻译断点', callback: () => this.clearCheckpoints() });
+    }
     this.addCommand({ id: 'translation-controls', name: '管理正在进行的翻译', callback: () => this.manageTasks() });
     this.addCommand({ id: 'compare-paragraph', name: '查看对应原文', callback: () => compareParagraph(this) });
     this.addCommand({ id: 'open-translation', name: '打开最近的译文', callback: () => {
@@ -1085,6 +1265,50 @@ module.exports = class QuickZh extends Plugin {
       },
       pause(cancelled = false) { if (view && !view.closed) view.showResume(cancelled); },
     };
+  }
+  async clearCheckpoints(only, sourcePath) {
+    const vault = this.app.vault;
+    const root = vault.adapter.getBasePath?.();
+    if (!root) return new Notice('无法识别本机笔记库，未清理断点。');
+    if (this.cleaning || this.activeNotes.size) return new Notice('请等翻译或清理任务结束后再试。');
+    try {
+      const generation = this.checkpointGeneration;
+      const scan = () => checkpointFiles(root, only ? [{ path: sourcePath }] : vault.getMarkdownFiles(), only);
+      const files = await scan();
+      if (!files.length) return new Notice('没有可清理的翻译断点。');
+      const choice = await choose(this.app, '清理翻译断点', [
+        (only ? sourcePath : '本库') + ' 有 ' + files.length + ' 个本机缓存文件，可能含已译内容。',
+        '清除后需从头翻译。原笔记和已保存的译文不受影响。',
+      ], [[null, '保留断点'], ['clear', '确认清除']]);
+      if (choice !== 'clear' || this.unloading) return;
+      if (this.cleaning || this.activeNotes.size || generation !== this.checkpointGeneration) return new Notice('任务已变更，请稍后再试。');
+      this.cleaning = true;
+      try {
+        const current = new Set(await scan());
+        const selected = files.filter(file => current.has(file));
+        await removeCheckpointFiles(selected);
+        new Notice('已清除 ' + selected.length + ' 个翻译断点文件。');
+      } finally { this.cleaning = false; }
+    } catch { new Notice('断点清理未完成，请检查本机存储权限后重试。'); }
+  }
+  async cancelled(ctx, sourcePath) {
+    let saved = false;
+    if (ctx?.checkpoint && ctx.vaultPath) {
+      try {
+        const files = await checkpointFiles(ctx.vaultPath, [{ path: sourcePath }], ctx.checkpoint);
+        saved = files.some(name => !name.endsWith('retry-at.json'));
+      } catch { return new Notice('已取消，无法核对断点。可用「清理本库翻译断点」检查。'); }
+    }
+    if (!saved) return new Notice('已取消翻译，未写入译文。');
+    const text = '已取消，已完成批次保留在本机。回到原文再点「译」可续翻。';
+    if (typeof document === 'undefined') return new Notice(text);
+    const panel = document.createDocumentFragment();
+    panel.createDiv({ text });
+    noticeButton(panel, '清除此断点', () => {
+      notice.hide();
+      this.clearCheckpoints(ctx.checkpoint, sourcePath);
+    });
+    const notice = new Notice(panel, 15000);
   }
   manageTasks() {
     if (!this.tasks.size) return new Notice('当前没有翻译任务。');
@@ -1201,7 +1425,7 @@ module.exports = class QuickZh extends Plugin {
       w.setActiveLeaf(leaf, { focus: true });
     } else await w.getLeaf(true).openFile(file);
   }
-  async confirmProvider(s, file) {
+  async confirmProvider(s, file, target) {
     const engine = engineLabel(s);
     if (this.readLocal('approved:' + engine)) return true;
     const cost = s.provider === 'google' ? '无需 API Key。'
@@ -1209,7 +1433,8 @@ module.exports = class QuickZh extends Plugin {
       : '使用你的 API Key，服务商可能按用量收费。';
     const choice = await choose(this.app, '翻译前确认', [
       '将把「' + file.basename + '」的待译内容发送给 ' + engine + '，包括正文和需要翻译的标题、描述。' + cost,
-      '译文保存在原笔记所在文件夹，原文不会被覆盖。可在插件设置中更换引擎。',
+      target ? '将更新「' + target.path + '」，覆盖已有译文。'
+        : '译文保存在「' + (s.outputFolder || '原笔记所在文件夹') + '」，原文不会被覆盖。',
     ], [['start', '开始翻译'], ['settings', '更换引擎'], [null, '取消']]);
     if (choice === 'settings') {
       this.app.setting.open();
@@ -1232,26 +1457,30 @@ module.exports = class QuickZh extends Plugin {
     if (!target) return {};
     const r = this.records.find(item => item.outputPath === target.path && item.sourcePath === file.path);
     const changed = r?.sourceHash ? await fingerprint(raw) !== r.sourceHash : null;
-    const edited = r?.outputHash ? await fingerprint(await this.app.vault.read(target)) !== r.outputHash : false;
+    const previous = await this.app.vault.read(target);
+    const edited = r?.outputHash ? await fingerprint(previous) !== r.outputHash : null;
     const lines = [target.path,
       changed ? '原文已更新，可以用新原文更新这份译文。'
         : changed === false ? '原文没有变化，可直接打开已有译文。' : '可直接打开，或用当前原文更新这份译文。'];
     if (edited) lines.push('这份译文改过，更新会覆盖这些改动。');
+    if (edited === null) lines.push('无法核实译文是否改过，更新会覆盖当前内容。');
     const open = ['open', '打开已有译文'], update = ['update', '更新译文'];
     const choice = await choose(this.app, changed ? '原文已更新' : '已有译文', lines,
       [...(changed ? [update, open] : [open, update]), ['copy', '另存一份'], [null, '取消']]);
     if (choice === 'open') await this.openNote(target.path);
-    if (choice === 'update') return { target };
+    if (choice === 'update') return { target, previous, path: target.path };
     return choice === 'copy' ? {} : null;
   }
-  finished(file, background) {
-    if (!background) return new Notice('已生成: ' + file.path.split('/').pop());
+  finished(file, background, updated) {
+    const message = (updated ? '已更新 ' : '已生成 ') + file.path.split('/').pop();
+    if (!background) return new Notice(message);
     const panel = document.createDocumentFragment();
-    panel.createDiv({ text: '已生成 ' + file.name });
+    panel.createDiv({ text: message });
     noticeButton(panel, '查看译文', () => { notice.hide(); this.openNote(file.path); });
     const notice = new Notice(panel, 12000);
   }
   async run() {
+    if (this.cleaning) return new Notice('正在清理翻译断点，请稍后再试。');
     const s = { ...this.settings };
     const { workspace, vault } = this.app;
     const file = workspace.getActiveFile();
@@ -1263,6 +1492,7 @@ module.exports = class QuickZh extends Plugin {
     const { signal } = controller;
     const sourcePath = file.path;
     const sourceLeaf = workspace.activeLeaf;
+    this.checkpointGeneration = (this.checkpointGeneration || 0) + 1;
     this.activeNotes.set(sourcePath, controller);
     let task, preview, ctx, saved;
     try {
@@ -1270,7 +1500,15 @@ module.exports = class QuickZh extends Plugin {
       if (!raw.trim()) return new Notice('笔记为空，没有可翻译的内容。');
       const plan = await this.checkExisting(file, raw);
       if (!plan || signal.aborted) return;
-      if (!await this.confirmProvider(s, file) || signal.aborted) return;
+      if (['deepl', 'deepseek', 'openai', 'claude'].includes(s.provider) && !s[s.provider + 'Key']?.trim()) {
+        new Notice('请先填写 ' + engineLabel(s) + ' API Key，或切换到 Google 免费翻译。');
+        this.app.setting.open();
+        this.app.setting.openTabById(this.manifest.id);
+        return;
+      }
+      const dir = outputDirectory(plan.target || file, plan.target ? '' : s.outputFolder);
+      if (!plan.target && s.outputFolder) await ensureFolder(vault, dir, false);
+      if (!await this.confirmProvider(s, file, plan.target) || signal.aborted) return;
       if (file.path !== sourcePath || await vault.read(file) !== raw) return new Notice('笔记有变化，请重新开始翻译。');
       task = translationTask(file, controller);
       this.tasks?.set(sourcePath, task);
@@ -1278,28 +1516,36 @@ module.exports = class QuickZh extends Plugin {
       if (s.provider === 'subscription') {
         ctx.vaultPath = vault.adapter.getBasePath?.();
         ctx.filePath = sourcePath;
-        if (ItemView && this.registerView && workspace.activeLeaf === sourceLeaf && workspace.getActiveFile() === file) {
-          preview = this.previewSession(file, signal);
-          ctx.onPreview = preview.append;
-        }
       }
+      if (ItemView && this.registerView && workspace.activeLeaf === sourceLeaf && workspace.getActiveFile() === file) {
+        preview = this.previewSession(file, signal);
+        ctx.onPreview = preview.append;
+      }
+      if (dir !== outputDirectory(file)) ctx.relocate = value => relocateLink(this.app.metadataCache, sourcePath, dir, value);
       const { fm, body } = splitNote(raw);
       const result = await translateNote(fm, body, file.basename, s, ctx);
       await task.waitIfPaused();
-      const dir = file.parent && file.parent.path && file.parent.path !== '/' ? file.parent.path + '/' : '';
+      if (!plan.target && s.outputFolder) await ensureFolder(vault, dir, true);
       let base = s.translateFilename && sanitize(result.title) ? sanitize(result.title) : file.basename + ' (中文)';
       if (dir + base + '.md' === file.path) base += ' (中文)';
       await task.waitIfPaused();
-      if (!(vault.getAbstractFileByPath(file.path) instanceof TFile)) throw new Error('原笔记已移走，未保存译文');
+      if (vault.getAbstractFileByPath(sourcePath) !== file || await vault.read(file) !== raw) throw new Error('原笔记已变动，请重新翻译。');
       const target = plan.target && vault.getAbstractFileByPath(plan.target.path) === plan.target ? plan.target : null;
+      if (plan.target && (!target || target.path !== plan.path || target === file)) throw new Error('原译文已移走，未保存。');
       const newPath = target ? target.path : uniquePath(vault, dir, base);
       const zh = withSource(result.fm, this.sourceLink(file, newPath)) + '\n\n' + result.body + '\n';
       const [sourceHash, outputHash, pairs] = await Promise.all([
         fingerprint(raw), fingerprint(zh), pairHashes(body, splitNote(zh).body, result.pairs)]);
+      await task.waitIfPaused();
       task.close();
       this.tasks?.delete(sourcePath);
       if (target) {
-        await vault.modify(target, zh);
+        const replace = current => {
+          if (target.path !== plan.path || current !== plan.previous) throw new Error('翻译期间译文已修改，已保留你的改动。');
+          return zh;
+        };
+        if (vault.process) await vault.process(target, replace);
+        else await vault.modify(target, replace(await vault.read(target)));
         saved = target;
       } else saved = await vault.create(newPath, zh);
       this.remember({ sourcePath: file.path, outputPath: newPath, sourceHash, outputHash, pairs });
@@ -1312,7 +1558,7 @@ module.exports = class QuickZh extends Plugin {
       if (!handled && workspace.activeLeaf === sourceLeaf && workspace.getActiveFile() === file) {
         await this.openNote(saved.path);
       }
-      this.finished(saved, workspace.getActiveFile()?.path !== saved.path);
+      this.finished(saved, workspace.getActiveFile()?.path !== saved.path, !!target);
     } catch (e) {
       if (saved) {
         new Notice('译文已保存，请在文件列表中打开 ' + saved.path);
@@ -1320,11 +1566,11 @@ module.exports = class QuickZh extends Plugin {
       }
       preview?.pause(signal.aborted);
       if (signal.aborted) {
-        if (!this.unloading) new Notice('已取消翻译，未生成新文件。');
+        if (!this.unloading) await this.cancelled(ctx, sourcePath);
       } else {
         const resume = ctx?.progress && ctx.checkpoint ? '。' + ctx.progress + '，再点「译」可继续' : '';
-        new Notice('翻译失败 (' + engineLabel(s) + '): ' + e.message + resume, 10000);
-        console.error('[quick-zh]', e);
+        new Notice('翻译失败 (' + engineLabel(s) + '): ' + failureMessage(e) + resume, 10000);
+        console.error('[quick-zh]', engineLabel(s), errorStatus(e));
       }
     } finally {
       task?.close();
@@ -1349,14 +1595,17 @@ class QuickZhSettingTab extends PluginSettingTab {
         .setValue(s.provider).onChange(v => { s.provider = v; save(); this.display(); });
       });
 
-    new Setting(c).setName('翻译文件名（= 笔记大标题）').setDesc('开启后生成的中文笔记文件名也用中文标题')
+    new Setting(c).setName('译文文件夹').setDesc('留空与原文放在一起，填 / 放在库根目录。更新译文时保留原位置。')
+      .addText(t => t.setPlaceholder('译文/阅读').setValue(s.outputFolder).onChange(v => { s.outputFolder = v.trim(); save(); }));
+
+    new Setting(c).setName('翻译笔记标题').setDesc('用翻译后的标题为新笔记命名')
       .addToggle(t => t.setValue(s.translateFilename).onChange(v => { s.translateFilename = v; save(); }));
 
     if (s.provider === 'google') {
       new Setting(c).setName('Google 并发数').setDesc('每篇笔记同时翻译的分段数，默认 3')
         .addSlider(sl => sl.setLimits(1, 4, 1).setDynamicTooltip().setValue(providerConcurrency(s))
           .onChange(v => { s.googleConcurrency = v; save(); }));
-      new Setting(c).setName('目标语言').setDesc('默认 zh-CN 简体中文')
+      new Setting(c).setName('Google 译文语言').setDesc('简体中文填 zh-CN，繁体中文填 zh-TW')
         .addText(t => t.setValue(s.targetLang).onChange(v => { s.targetLang = v.trim() || 'zh-CN'; save(); }));
     }
     if (s.provider === 'subscription') {
@@ -1397,4 +1646,4 @@ class QuickZhSettingTab extends PluginSettingTab {
   }
 }
 
-module.exports._test = { compareParagraph, paragraphBlocks, withSource, splitNote, translationTask, fingerprint, chunk, splitLongText, mapConcurrent, sanitize, uniquePath, translateMarkdownText: translateBody, translateBody, translateNote, subscriptionBatches, subscriptionResults, subscriptionBackoff, withRetry, errorStatus, providerConcurrency };
+module.exports._test = { outputDirectory, failureMessage, relocateLink, paragraphAt, compareParagraph, paragraphBlocks, withSource, splitNote, translationTask, fingerprint, chunk, splitLongText, mapConcurrent, sanitize, uniquePath, translateMarkdownText: translateBody, translateBody, translateNote, subscriptionBatches, subscriptionResults, subscriptionBackoff, withRetry, errorStatus, providerConcurrency };

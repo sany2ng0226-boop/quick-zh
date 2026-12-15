@@ -191,3 +191,57 @@ test('opening an existing translation focuses its already open tab', async () =>
   await p.run();
   assert.equal(w.current, files[1]);
 });
+
+test('missing keys go directly to settings without consent or a request', async () => {
+  const {p, app} = await setup();
+  const before = requests, opened = [];
+  app.setting = { open() {}, openTabById(id) { opened.push(id); } };
+  p.manifest = {id:'quick-zh'};
+  for (const provider of ['deepl', 'deepseek', 'openai', 'claude']) {
+    Object.assign(p.settings, {provider, [provider + 'Key']:'  '});
+    await p.run();
+  }
+  assert.deepEqual(opened, Array(4).fill('quick-zh'));
+  assert.equal(requests, before);
+  assert.deepEqual(app.prompts, []);
+});
+
+test('nested output folders apply to copies only and updates preserve concurrent edits', async () => {
+  const {p, app, files, source, w} = await setup();
+  const made = [];
+  app.vault.createFolder = async path => { made.push(path); };
+  p.settings.outputFolder = '译文/阅读';
+  app.answers.push('开始翻译');
+  await p.run();
+  assert.deepEqual(made, ['译文', '译文/阅读']);
+  const output = files[1];
+  assert.equal(output.path, '译文/阅读/Source (中文).md');
+  w.current = source;
+  source.text += '\n\nAdded';
+  p.settings.outputFolder = 'Other';
+  app.answers.push('更新译文');
+  await p.run();
+  assert.match(output.text, /Added/);
+  assert.equal(files.length, 2);
+  assert.equal(made.length, 2);
+  w.current = source;
+  app.vault.process = async (file, update) => {
+    file.text = 'manual edit';
+    file.text = update(file.text);
+  };
+  app.answers.push('更新译文');
+  await p.run();
+  assert.equal(output.text, 'manual edit');
+});
+
+test('folder paths stay inside the vault and preserve resolved local links', () => {
+  const {outputDirectory, relocateLink} = Plugin._test;
+  const file = {path:'A/Source.md'};
+  for (const path of ['/tmp', '../escape', '.obsidian', 'A//B', 'C:\\temp'])
+    assert.throws(() => outputDirectory(file, path));
+  assert.equal(outputDirectory(file, '/'), '');
+  assert.equal(outputDirectory(file, ''), 'A/');
+  const resolve = path => relocateLink({getFirstLinkpathDest: () => ({path:'A/Field Notes.md'})}, file.path, 'B/C/', path);
+  assert.equal(resolve('Field%20Notes.md#Heading'), '../../A/Field%20Notes.md#Heading');
+  assert.equal(resolve('https://example.org'), 'https://example.org');
+});

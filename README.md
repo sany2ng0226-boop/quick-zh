@@ -22,7 +22,7 @@ Quick Chinese Translate is open source under the MIT license and is available in
 - Keeps fenced code blocks unchanged and never sends them to the translation provider.
 - Preserves Obsidian wikilink and embed targets, Markdown link destinations, bare URLs, and LaTeX math.
 - Keeps paragraph order stable when long notes are translated concurrently.
-- Creates a numbered copy when the translated filename already exists—nothing is overwritten.
+- Creates a numbered copy when the translated filename already exists. In-place updates require an explicit choice.
 - Leaves the source note untouched as the original reference.
 
 ## Translation providers
@@ -48,15 +48,17 @@ Every API-based provider uses the current user's own key. The plugin does not in
 2. Click the **译** ribbon icon, or run **翻译当前笔记 → 中文** from the command palette.
 3. Review the destination, provider and usage terms the first time you use each engine. Choose **开始翻译** to send the note.
 4. Pause, resume or cancel from the progress notice. Reopen it with **管理正在进行的翻译**. Requests already sent may still complete and incur charges.
-5. With a ChatGPT subscription, read the preview while translation runs. The saved note replaces the preview in the same tab. If you switch away, use **查看译文** in the notification or run **打开最近的译文**.
+5. All providers preview completed paragraphs in order. The saved note replaces the preview in the same tab. If you switch away, use **查看译文** in the notification or run **打开最近的译文**.
 
-Translating the same note again lets you reopen the existing translation or save another copy. To compare a paragraph, right-click in the translated paragraph in edit mode or select text in reading mode and run **查看对应原文**. These features use a device-local index of file paths, fingerprints and paragraph positions for translations made with this version. Editing either body invalidates paragraph matching.
+New translations go beside the source by default. Set **译文文件夹** to a vault folder or use `/` for the root. The **译自** link identifies translations after sync. You can reopen, update in place or save another copy. An update stops if the file changes while the translation runs.
+
+Right-click a paragraph in reading or editing mode and choose **查看对应原文**. Shift + right-click keeps the usual reading menu. Local paragraph fingerprints let unchanged paragraphs keep their matches after edits.
 
 For subscription translation on macOS, install a recent Codex CLI, run `codex login`, and choose **ChatGPT 订阅（Codex）** in plugin settings. The CLI uses the model supplied by Codex.
 
 The progress notice counts completed fragments. If Codex reports a temporary rate limit, the notice counts down, then the plugin retries the affected batch once and runs the remaining queue one batch at a time. Waiting does not use the three-minute translation timeout. To continue an interrupted translation, open the same source note and translate again. Completed batches survive an Obsidian restart. Changing the translatable input starts a fresh translation.
 
-Completed batches are stored on this Mac under `~/Library/Application Support/obsidian/quick-zh/checkpoints/`. Saving the translated note clears the checkpoints for that translation.
+Completed batches are stored on this Mac under `~/Library/Application Support/obsidian/quick-zh/checkpoints/`. Checkpoints contain source and translated text. Saving clears the current checkpoint. After cancellation you can resume or remove it. Use **清理本库翻译断点** to review the count and confirm removal for this vault.
 
 Choose an API provider and enter its key under **Settings → Quick Chinese Translate**. Google is selected by default and requires no configuration.
 
@@ -127,16 +129,18 @@ DeepSeek、OpenAI 和 Claude 支持 1–6 个长文分段并发，默认并发�
 1. 打开需要翻译的笔记。
 2. 点击左侧栏的 **译** 图标，或在命令面板运行 **翻译当前笔记 → 中文**。
 3. 首次使用每个引擎时，先确认内容会发给谁、如何计费和译文保存位置，再点 **开始翻译**。
-4. 在进度提示里暂停、继续或取消。关掉提示后可用命令 **管理正在进行的翻译** 找回。已发出的请求仍可能完成并产生费用。
-5. 使用 ChatGPT 订阅时，开头译好就能开始阅读，保存后预览会在原标签页切换为可编辑的译文。如果已经切到别处，点通知里的 **查看译文** 或运行 **打开最近的译文** 即可。
+4. 在进度提示里暂停、继续或取消。点击文字不会关闭提示，点 **收起** 后可用命令 **管理正在进行的翻译** 找回。已发出的请求仍可能完成并产生费用。
+5. 所有引擎都能按段预览，开头译好就能开始阅读，保存后预览会在原标签页切换为可编辑的译文。如果已经切到别处，点通知里的 **查看译文** 或运行 **打开最近的译文** 即可。
 
-译文的属性里会记下 `译自: [[原笔记]]`，点一下就能回到原文；换设备或同步后也能认出译文。再次翻译同一篇笔记时，可以打开已有译文、用新原文更新这份译文，或另存一份；译文改过时会先提醒。在译文编辑视图里右键点击段落，选择 **查看对应原文**。阅读视图里可以先选中文字，再运行同名命令。改动某一段只影响这一段的对照；增删段落后，新加的段落没有对应原文。0.7 及更早版本生成的译文没有 `译自` 属性，不会被自动识别。
+新译文默认放在原文旁边。可以在 **译文文件夹** 填写库内路径，例如 `译文/阅读`，或用 `/` 指定根目录。更新会保留原位置，翻译期间手动改过的文件不会被覆盖。
+
+译文的属性里会记下 `译自: [[原笔记]]`，点一下就能回到原文；换设备或同步后也能认出译文。再次翻译同一篇笔记时，可以打开已有译文、用新原文更新这份译文，或另存一份；译文改过时会先提醒。在编辑或阅读视图右键点击译文段落，选择 **查看对应原文**。阅读时按住 Shift 右键可用原菜单。改动某一段只影响这一段的对照；增删段落后，新加的段落没有对应原文。0.7 及更早版本生成的译文没有 `译自` 属性，不会被自动识别。
 
 在 Mac 上使用订阅时，安装新版 Codex CLI，运行 `codex login` 并使用 ChatGPT 登录，然后在插件设置里选择 **ChatGPT 订阅（Codex）**。模型由 Codex 选择。
 
 进度提示显示已译片段数。遇到临时限流会显示倒计时，到期后自动重试受影响的批次一次，后续改为一次翻一批。等待时间单独计时，每次翻译仍有三分钟。如果中断，重开同一篇原文，再点「译」即可接着翻。重启 Obsidian 后仍可续翻；修改待译内容会开始一轮新翻译。
 
-已完成批次暂存在本机 `~/Library/Application Support/obsidian/quick-zh/checkpoints/`，译文成功保存后会清理本次翻译的断点。
+已完成批次暂存在本机 `~/Library/Application Support/obsidian/quick-zh/checkpoints/`，断点含原文和译文片段，保存成功后自动清理本次断点。取消后如已有断点，可继续翻译或点 **清除此断点**。命令 **清理本库翻译断点** 会先确认数量，无法识别所属库的旧断点会保留。
 
 使用 API 引擎时，在 **设置 → Quick Chinese Translate** 中选择服务商并填写对应 Key。默认使用 Google，无需配置。
 

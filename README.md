@@ -6,7 +6,13 @@
 
 [在 Obsidian 中安装 · Install](https://community.obsidian.md/plugins/quick-zh) · [中文使用指南](#中文说明) · [Translation providers](#translation-providers)
 
-![Translate an English note, preview the Chinese translation and compare a paragraph with its source · 整篇翻译、边译边读与双语段落对照](https://raw.githubusercontent.com/sany2ng0226-boop/quick-zh/main/docs/media/quick-zh.gif)
+![Clip a paper with Obsidian Web Clipper and translate the Markdown note · 从论文剪藏到中文笔记，保留标题、斜体和公式](https://raw.githubusercontent.com/sany2ng0226-boop/quick-zh/main/docs/media/quick-zh.gif)
+
+**Try it with a paper.** Select a passage in your browser, save it as Markdown with [Obsidian Web Clipper](https://obsidian.md/clipper), then click **译** in Obsidian. Compare the heading, italic *k* and LaTeX equation in the final frame. The Chinese text has been proofread.
+
+**用论文试一试。** 在网页上选中一段论文，用 Obsidian Web Clipper 剪藏为 Markdown 笔记，再点 **译**。最后一幕高亮了小节标题、斜体变量 *k* 和公式。中文经过校对，公式源码保持不变。
+
+[Albert Einstein, *On the Electrodynamics of Moving Bodies*, § 5 · English translation by Meghnad Saha, 1920, via Wikisource](https://en.wikisource.org/wiki/On_the_Electrodynamics_of_Moving_Bodies_%281920_edition%29)
 
 ## Start with one note
 

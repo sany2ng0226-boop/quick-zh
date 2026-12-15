@@ -477,7 +477,8 @@ async function translateWithSubscription(texts, ctx = {}, preview) {
   function progress() {
     const remaining = Math.ceil((retryAt - Date.now()) / 1000);
     ctx.progress = '已保存 ' + completed + '/' + texts.length;
-    report(completed, remaining > 0 ? 'Codex 限流，' + remaining + ' 秒后重试' : '');
+    const waiting = active.size && completed < texts.length ? '正在等待 Codex 返回' : '';
+    report(completed, remaining > 0 ? 'Codex 限流，' + remaining + ' 秒后重试' : waiting);
   }
   progress();
   if (!pending.length) { await waitForTranslation(ctx); return results.flat(); }
@@ -864,13 +865,30 @@ function noticeButton(parent, label, action) {
 
 function translationTask(file, controller) {
   const { signal } = controller;
-  let status, pauseButton, meter, panel, paused, resume, last = '正在准备…';
+  let status, pauseButton, meter, spinner, spin, panel, paused, resume, percent;
+  let last = '正在准备…';
   if (typeof document !== 'undefined') {
     const fragment = document.createDocumentFragment();
     panel = fragment.createDiv();
     panel.onclick = event => event.stopPropagation();
     panel.createEl('strong', { text: file.basename });
-    status = panel.createDiv();
+    const activity = panel.createDiv();
+    activity.style.display = 'flex';
+    activity.style.alignItems = 'center';
+    activity.style.gap = 'var(--size-4-2)';
+    spinner = activity.createSpan();
+    spinner.setAttribute('aria-hidden', 'true');
+    spinner.style.flex = '0 0 1em';
+    spinner.style.height = '1em';
+    spinner.style.boxSizing = 'border-box';
+    spinner.style.border = '2px solid var(--text-muted)';
+    spinner.style.borderTopColor = 'var(--interactive-accent)';
+    spinner.style.borderRadius = '50%';
+    if (!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      spin = spinner.animate?.([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+        { duration: 850, iterations: Infinity });
+    }
+    status = activity.createDiv();
     status.setText(last);
     meter = panel.createEl('progress');
     meter.max = 100;
@@ -897,11 +915,20 @@ function translationTask(file, controller) {
   }
   function render() {
     const text = paused ? '已暂停 · 已发出的请求可能继续完成' : last;
-    if (status) status.setText(text);
-    else notice.setMessage(text);
+    if (status) {
+      status.setText(text);
+      spinner.hidden = !!paused || percent === 100;
+      if (spinner.hidden) spin?.pause();
+      else spin?.play();
+    } else notice.setMessage(text);
   }
   let closed = false;
-  function close() { if (!closed) notice.hide(); closed = true; }
+  function close() {
+    if (closed) return;
+    closed = true;
+    spin?.cancel();
+    notice.hide();
+  }
   signal.addEventListener('abort', () => { resume?.(); close(); }, { once: true });
   return {
     close, toggle, isPaused: () => !!paused,
@@ -912,7 +939,10 @@ function translationTask(file, controller) {
     onProgress(message, info) {
       if (signal.aborted) return;
       last = message;
-      if (meter && Number.isFinite(info?.percent)) meter.value = info.percent;
+      if (Number.isFinite(info?.percent)) {
+        percent = info.percent;
+        if (meter) meter.value = percent;
+      }
       render();
     },
   };

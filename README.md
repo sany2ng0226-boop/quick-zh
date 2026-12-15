@@ -1,21 +1,25 @@
 # Quick Chinese Translate
 
-[English](#quick-chinese-translate) · [中文](#中文说明)
+**Translate an entire Markdown note into Chinese in Obsidian.** Read the opening paragraphs while the rest translate. Right-click a passage to compare it with the original.
 
-Translate a Markdown note into Chinese while keeping the original intact. Read the first paragraphs while the rest are translating, compare them with the source, and update the same translation when the original changes.
+**一键将整篇笔记翻译成中文。** 长文边译边读，右键对照原文，保留 Markdown 格式、双链、代码块和公式。
 
-New installations use Google by default. Upgrades keep your selected provider. You can read saved translations offline.
+[在 Obsidian 中安装 · Install](https://community.obsidian.md/plugins/quick-zh) · [中文使用指南](#中文说明) · [Translation providers](#translation-providers)
 
-## What it does
+![Translate an English note, preview the Chinese translation and compare a paragraph with its source · 整篇翻译、边译边读与双语段落对照](https://raw.githubusercontent.com/sany2ng0226-boop/quick-zh/main/docs/media/quick-zh.gif)
 
-- Translates the complete note instead of only selected text.
-- Translates the note title and uses it as the new filename.
-- Translates `title` and `description` in frontmatter while preserving all other properties.
-- Keeps fenced code blocks unchanged and never sends them to the translation provider.
-- Preserves Obsidian wikilink and embed targets, Markdown link destinations, bare URLs, and LaTeX math.
-- Keeps paragraph order stable when long notes are translated concurrently.
-- Creates a numbered copy when the translated filename already exists. In-place updates require an explicit choice.
-- Leaves the source note untouched as the original reference.
+## Start with one note
+
+Open an article saved with Web Clipper, a research note or a technical guide. Click **译**, review where the text will be sent and choose **开始翻译**. Google Translate is the default and needs no API key. Translation requires a network connection. Saved notes are available offline.
+
+| What you want to do | How it works |
+| --- | --- |
+| Read a long article | Follow the live preview. The saved, editable note opens in the same tab. |
+| Check a phrase | Right-click a paragraph and select **查看对应原文** for a bilingual comparison. |
+| Revisit the source | Follow **译自** in the translated note’s properties. |
+| Translate a revised note | Choose **更新译文** to replace the translation or **另存一份** to keep your edits. |
+
+[View full-size screenshots](docs/screenshots.md)
 
 ## Translation providers
 
@@ -50,7 +54,7 @@ Right-click a paragraph in reading or editing mode and choose **查看对应原�
 
 ## Optional local Codex on macOS
 
-Google stays the default. To try Codex for one note, open the command palette, search for **Codex** and choose **仅本次用本机 Codex 翻译（检查 ChatGPT 登录）**. Review the note name and choose **仅翻译这篇** or cancel. To keep using Codex, select **ChatGPT 订阅（Codex）** in settings and click **检查登录**.
+New installations default to Google. Upgrades retain your provider. To try Codex for one note, open the command palette, search for **Codex** and choose **仅本次用本机 Codex 翻译（检查 ChatGPT 登录）**. Review the note name and choose **仅翻译这篇** or cancel. To keep using Codex, select **ChatGPT 订阅（Codex）** in settings and click **检查登录**.
 
 This option requires the [Codex CLI](https://developers.openai.com/codex/cli/) signed in with ChatGPT. A desktop app alone does not establish CLI availability. The login check runs `codex login status` without note text. It cannot verify remaining usage. Translation sends text to OpenAI and uses the user's Codex allowance. The plugin does not install the CLI, copy its credentials or switch to another provider after a failure.
 
@@ -88,20 +92,18 @@ Add `sany2ng0226-boop/quick-zh` to [BRAT](https://github.com/TfTHacker/obsidian4
 
 ## 中文说明
 
-将整篇 Markdown 笔记翻译成中文，原文保持不变。长文可以边译边读，右键对照原文。原文有改动时，可以直接更新已有译文。
+**在 Obsidian 里翻译整篇 Markdown 笔记，原文和中文译文各自保留。** 打开用 Web Clipper 剪藏的外文文章、论文笔记或技术文档，点左侧的 **译**，首次确认服务商后就能开始。默认使用 Google 翻译，无需 API Key。翻译需要联网，保存后可以离线阅读。
 
-首次安装默认使用 Google，升级保留已选引擎。保存后的译文可以离线阅读。
+| 阅读时想做什么 | 操作 |
+| --- | --- |
+| 不等长文全部译完就开始读 | 译文按段出现，完成后直接在同一标签页编辑。 |
+| 核对术语和句意 | 右键译文段落，选择 **查看对应原文**，进行双语对照。 |
+| 回到来源笔记 | 点译文属性中的 **译自** 链接。 |
+| 原文有了新内容 | 选择 **更新译文**。想保留手改的译文，可以 **另存一份**。 |
 
-## 它能做什么
+译文保留 Markdown 标题、双链目标、嵌入、围栏代码块和 LaTeX 公式。新建译文遇到重名时会自动编号。
 
-- 翻译整篇笔记，不需要手动选择文字或复制粘贴。
-- 翻译笔记标题，并将中文标题作为新文件名。
-- 翻译 frontmatter 中的 `title` 和 `description`，其余属性保持原样。
-- 围栏代码块保持不变，并且不会发送给翻译服务商。
-- 保护双链与嵌入目标、Markdown 链接地址、裸 URL 和 LaTeX 公式。
-- 长文并发翻译后仍按原文顺序组装，不打乱段落。
-- 新建译文遇到重名时自动编号。只有选择「更新译文」才会覆盖已有译文。
-- 原始笔记始终保留，作为可靠的原文依据。
+[查看高清功能截图](docs/screenshots.md)
 
 ## 翻译服务商
 
@@ -136,7 +138,7 @@ DeepSeek、OpenAI 和 Claude 支持 1–6 个长文分段并发，默认并发�
 
 ## 可选的本机 Codex（macOS）
 
-默认使用 Google。打开笔记，在命令面板搜 **Codex**，选择 **仅本次用本机 Codex 翻译（检查 ChatGPT 登录）**。核对笔记名后点 **仅翻译这篇**，下次仍用原来的引擎。要长期使用，可在插件设置里选择 **ChatGPT 订阅（Codex）**，再点 **检查登录**。
+升级保留原来的引擎设置。打开笔记，在命令面板搜 **Codex**，选择 **仅本次用本机 Codex 翻译（检查 ChatGPT 登录）**。核对笔记名后点 **仅翻译这篇**，下次仍用原来的引擎。要长期使用，可在插件设置里选择 **ChatGPT 订阅（Codex）**，再点 **检查登录**。
 
 需要安装 [Codex CLI](https://developers.openai.com/codex/cli/) 并使用 ChatGPT 登录。只安装桌面应用不一定能找到 CLI。检查只运行 `codex login status`，不发送笔记，也不能验证剩余额度。翻译时会将待译内容发送给 OpenAI 并使用本人的 Codex 额度。插件不会自动安装 CLI、复制登录凭据或在失败后换用其他服务。
 

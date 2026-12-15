@@ -394,3 +394,14 @@ test('a 0.7.3 large tail checkpoint survives the smaller two-stage preview plan'
   assert.deepEqual(requests, [paragraphs.slice(0,3)]);
   assert.equal(result.body, translated.join('\n\n'));
 });
+
+test('single-note override preserves the selected provider and asks for no API key', async t => {
+  const {plugin, source, files} = await fixture(t, 2);
+  const p = plugin();
+  p.settings.provider = 'deepl';
+  const requests = mockCodex(t, (_, done) => done());
+  await p.run({onceFile: source});
+  assert.equal(requests.length, 1);
+  assert.equal(files.size, 2);
+  assert.equal(p.settings.provider, 'deepl');
+});

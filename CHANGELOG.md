@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Offer a one-note Codex command and a login check on macOS. Keep the saved translation provider unchanged for one-off use.
+
 ## 0.8.1
 
 - Preview completed paragraphs in order for all translation providers.

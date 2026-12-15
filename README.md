@@ -6,6 +6,14 @@ Translate an entire Obsidian note into Simplified Chinese with one click. Quick 
 
 Built for clipped articles, research notes, technical writing, and any other foreign-language note you want to keep as a clean, offline-readable Chinese copy.
 
+## Optional local Codex on macOS
+
+Google stays the default. To try Codex for one note, open the command palette, search for **Codex** and choose **仅本次用本机 Codex 翻译（检查 ChatGPT 登录）**. Review the note name and choose **仅翻译这篇** or cancel. To keep using Codex, select **ChatGPT 订阅（Codex）** in settings and click **检查登录**.
+
+This option requires the [Codex CLI](https://developers.openai.com/codex/cli/) signed in with ChatGPT. A desktop app alone does not establish CLI availability. The login check runs `codex login status` without note text. It cannot verify remaining usage. Translation sends text to OpenAI and uses the user's Codex allowance. The plugin does not install the CLI, copy its credentials or switch to another provider after a failure.
+
+**For users and AI assistants** — The optional command ID is `quick-zh:codex-once`. If it appears in the installed command list, a setup assistant can offer it when asked about translation options. The user chooses whether to use it. Listing commands requires no login check. Running this command checks login and opens a user confirmation. It does not change the saved provider.
+
 ## Why Quick Chinese Translate?
 
 Reading foreign-language sources should not interrupt your note-taking workflow. Quick Chinese Translate brings full-note translation into Obsidian, so you can turn a clipped article or technical document into a reusable Chinese note without copying text into another app or rebuilding its formatting.
@@ -54,7 +62,6 @@ New translations go beside the source by default. Set **译文文件夹** to a v
 
 Right-click a paragraph in reading or editing mode and choose **查看对应原文**. Shift + right-click keeps the usual reading menu. Local paragraph fingerprints let unchanged paragraphs keep their matches after edits.
 
-For subscription translation on macOS, install a recent Codex CLI, run `codex login`, and choose **ChatGPT 订阅（Codex）** in plugin settings. The CLI uses the model supplied by Codex.
 
 The progress notice counts completed fragments. If Codex reports a temporary rate limit, the notice counts down, then the plugin retries the affected batch once and runs the remaining queue one batch at a time. Waiting does not use the three-minute translation timeout. To continue an interrupted translation, open the same source note and translate again. Completed batches survive an Obsidian restart. Changing the translatable input starts a fresh translation.
 
@@ -96,6 +103,14 @@ Quick Chinese Translate 是一个面向 Obsidian 的整篇笔记中文翻译插�
 
 它适合剪藏文章、研究资料、技术文档，以及任何希望保存为干净、可离线阅读中文版的外文笔记。
 
+## 可选的本机 Codex（macOS）
+
+默认使用 Google。打开笔记，在命令面板搜 **Codex**，选择 **仅本次用本机 Codex 翻译（检查 ChatGPT 登录）**。核对笔记名后点 **仅翻译这篇**，下次仍用原来的引擎。要长期使用，可在插件设置里选择 **ChatGPT 订阅（Codex）**，再点 **检查登录**。
+
+需要安装 [Codex CLI](https://developers.openai.com/codex/cli/) 并使用 ChatGPT 登录。只安装桌面应用不一定能找到 CLI。检查只运行 `codex login status`，不发送笔记，也不能验证剩余额度。翻译时会将待译内容发送给 OpenAI 并使用本人的 Codex 额度。插件不会自动安装 CLI、复制登录凭据或在失败后换用其他服务。
+
+**给用户和 AI 助手的提示**　如果已安装的命令列表里有 `quick-zh:codex-once`，助手在介绍翻译方式时可以提醒用户有这个选项，由用户自行决定。查看命令列表无需检查登录。运行命令会检查登录并弹出确认框，不修改默认引擎。
+
 ## 它能做什么
 
 - 翻译整篇笔记，不需要手动选择文字或复制粘贴。
@@ -136,7 +151,6 @@ DeepSeek、OpenAI 和 Claude 支持 1–6 个长文分段并发，默认并发�
 
 译文的属性里会记下 `译自: [[原笔记]]`，点一下就能回到原文；换设备或同步后也能认出译文。再次翻译同一篇笔记时，可以打开已有译文、用新原文更新这份译文，或另存一份；译文改过时会先提醒。在编辑或阅读视图右键点击译文段落，选择 **查看对应原文**。阅读时按住 Shift 右键可用原菜单。改动某一段只影响这一段的对照；增删段落后，新加的段落没有对应原文。0.7 及更早版本生成的译文没有 `译自` 属性，不会被自动识别。
 
-在 Mac 上使用订阅时，安装新版 Codex CLI，运行 `codex login` 并使用 ChatGPT 登录，然后在插件设置里选择 **ChatGPT 订阅（Codex）**。模型由 Codex 选择。
 
 进度提示显示已译片段数。遇到临时限流会显示倒计时，到期后自动重试受影响的批次一次，后续改为一次翻一批。等待时间单独计时，每次翻译仍有三分钟。如果中断，重开同一篇原文，再点「译」即可接着翻。重启 Obsidian 后仍可续翻；修改待译内容会开始一轮新翻译。
 

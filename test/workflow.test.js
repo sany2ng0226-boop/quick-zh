@@ -32,7 +32,7 @@ let requests = 0;
 const load = Module._load;
 Module._load = function(id, ...args) {
   if (id !== 'obsidian') return load.call(this, id, ...args);
-  return { TFile, Modal, Plugin: class {}, PluginSettingTab: class {}, addIcon() {},
+  return { TFile, Modal, Platform: { isDesktopApp: true, isMacOS: true }, Plugin: class {}, PluginSettingTab: class {}, addIcon() {},
     Notice: class { hide() {} setMessage() {} },
     async requestUrl({url}) { requests++; return {json: [[['译' + new URL(url).searchParams.get('q')]]]}; },
   };
@@ -67,7 +67,9 @@ async function setup() {
     const plugin = new Plugin();
     plugin.app = app;
     plugin.loadData = async () => ({translateFilename:false});
-    plugin.addCommand = plugin.addRibbonIcon = plugin.addSettingTab = () => {};
+    plugin.commands = new Map();
+    plugin.addCommand = command => plugin.commands.set(command.id, command.callback);
+    plugin.addRibbonIcon = plugin.addSettingTab = () => {};
     await plugin.onload();
     return plugin;
   }
@@ -244,4 +246,67 @@ test('folder paths stay inside the vault and preserve resolved local links', () 
   const resolve = path => relocateLink({getFirstLinkpathDest: () => ({path:'A/Field Notes.md'})}, file.path, 'B/C/', path);
   assert.equal(resolve('Field%20Notes.md#Heading'), '../../A/Field%20Notes.md#Heading');
   assert.equal(resolve('https://example.org'), 'https://example.org');
+});
+
+function loginStub(t, status, error = null, onCheck = () => {}) {
+  const calls = [];
+  t.mock.method(require('node:child_process'), 'execFile', (name, args, opts, done) => {
+    calls.push([name, ...args]);
+    assert.equal(opts.timeout, 5000);
+    assert.equal(opts.env.OPENAI_API_KEY, undefined);
+    const stdin = new (require('node:stream').PassThrough)();
+    stdin.once('finish', () => {
+      assert.equal(stdin.readableLength, 0);
+      onCheck();
+      done(error, '', status);
+    });
+    return {stdin};
+  });
+  return calls;
+}
+
+test('Codex is discoverable but inactive by default and cancel only checks login', async t => {
+  const calls = loginStub(t, 'Logged in using ChatGPT');
+  const {p, app, files, source} = await setup();
+  source.extension = 'md';
+  assert.equal(p.settings.provider, 'google');
+  assert.deepEqual(calls, []);
+  const before = requests;
+  app.answers.push('取消');
+  await p.commands.get('codex-once')();
+  assert.deepEqual(calls, [['codex','login','status']]);
+  assert.equal(files.length, 1);
+  assert.equal(requests, before);
+  assert.equal(p.settings.provider, 'google');
+});
+
+for (const [output, error, hint] of [
+  ['Logged in using an API key', null, 'API Key'],
+  ['Not logged in using ChatGPT', null, 'codex login'],
+  ['Not logged in', new Error(), '尚未登录'],
+  ['', {code:'ENOENT'}, '找不到'],
+  ['', {killed:true}, '超时'],
+]) {
+  test('Codex check stops without fallback: ' + hint, async t => {
+    const calls = loginStub(t, output, error);
+    const {p, app, files, source} = await setup();
+    source.extension = 'md';
+    const before = requests;
+    app.answers.push('关闭');
+    await p.offerCodex();
+    assert.ok(app.lines[0].includes(hint));
+    assert.equal(calls.length, 1);
+    assert.equal(requests, before);
+    assert.equal(files.length, 1);
+    assert.equal(p.settings.provider, 'google');
+  });
+}
+
+test('a tab switch during login never sends the newly active note', async t => {
+  const {p, app, source, w} = await setup();
+  source.extension = 'md';
+  loginStub(t, 'Logged in using ChatGPT', null, () => { w.current = new TFile('Other.md'); });
+  app.answers.push('仅翻译这篇');
+  p.run = () => assert.fail('unexpected translation');
+  await p.offerCodex();
 });

@@ -363,6 +363,29 @@ function subscriptionCheckpoint(vaultPath, filePath, batches) {
   };
 }
 
+function codexOptions(dir) {
+  const path = require('path'), home = require('os').homedir();
+  const dirs = (process.env.PATH || '').split(':').filter(v => path.isAbsolute(v));
+  dirs.push('/opt/homebrew/bin', '/usr/local/bin', path.join(home, '.local/bin'),
+    path.join(home, '.volta/bin'), path.join(home, '.nvm/current/bin'), '/usr/bin', '/bin');
+  const env = { PATH: [...new Set(dirs)].join(':') };
+  for (const name of ['HOME', 'USER', 'LANG', 'TMPDIR', 'CODEX_HOME', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS']) {
+    if (process.env[name]) env[name] = process.env[name];
+  }
+  return { cwd: dir, env, timeout: 180000, maxBuffer: 4 * 1024 * 1024 };
+}
+
+async function checkCodex(options, signal) {
+  const status = await codexCommand(['login', 'status'], '', { ...options, timeout: 5000 }, signal);
+  if (/^\s*logged in using chatgpt\b/im.test(status)) return;
+  if (/api key/i.test(status)) throw new Error('当前 Codex 使用 API Key。请自行切换到 ChatGPT 登录，或保留原来的翻译引擎。');
+  throw new Error('未确认 ChatGPT 登录。请在终端运行 codex login，选择 ChatGPT 登录后重试。');
+}
+
+function openCodexGuide() {
+  window.open('https://developers.openai.com/codex/cli/', '_blank', 'noopener');
+}
+
 function codexCommand(args, input, options, signal, onBackoff) {
   if (signal?.aborted) throw signal.reason || new Error('翻译已取消');
   return new Promise((resolve, reject) => {
@@ -387,7 +410,10 @@ function codexCommand(args, input, options, signal, onBackoff) {
       if (!error) return resolve(args[0] === 'login' ? stdout + stderr : stdout);
       let message = 'Codex 翻译失败，请在终端检查 codex login status 或更新 Codex CLI';
       if (error.code === 'ENOENT') message = '找不到 Codex CLI，请安装后用 ChatGPT 登录';
-      else if (error.killed) message = 'Codex 本批翻译超时';
+      else if (error.killed) message = args[0] === 'login' ? '登录检查超时，请重试。' : 'Codex 本批翻译超时';
+      else if (args[0] === 'login' && /not logged in|not signed in/i.test(stderr + stdout))
+        message = '尚未登录。请在终端运行 codex login，选择 ChatGPT 登录后重试。';
+      else if (args[0] === 'login') message = '无法检查 Codex。请在终端运行 codex login status，确认 CLI 可以启动。';
       else if (/usage limit|quota exceeded|insufficient_quota/i.test(stderr)) message = 'Codex 额度已达上限，请等额度恢复后续翻';
       reject(new Error(message));
     });
@@ -458,11 +484,7 @@ async function translateWithSubscription(texts, ctx = {}, preview) {
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'quick-zh-'));
   const schema = path.join(dir, 'response.json');
-  const env = { PATH: [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(':') };
-  for (const name of ['HOME', 'USER', 'LANG', 'TMPDIR', 'CODEX_HOME', 'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS']) {
-    if (process.env[name]) env[name] = process.env[name];
-  }
-  const options = { cwd: dir, env, timeout: 180000, maxBuffer: 4 * 1024 * 1024 };
+  const options = codexOptions(dir);
   const args = ['-a', 'never', 'exec', '--ignore-user-config', '--ephemeral', '--skip-git-repo-check',
     '--sandbox', 'read-only', '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'apps',
     '--disable', 'plugins', '--disable', 'hooks', '--disable', 'multi_agent', '-c', 'web_search="disabled"',
@@ -502,9 +524,7 @@ async function translateWithSubscription(texts, ctx = {}, preview) {
   }
   const timer = setInterval(progress, 1000);
   try {
-    if (!/logged in using chatgpt/i.test(await codexCommand(['login', 'status'], '', options, ctx.signal))) {
-      throw new Error('请在终端运行 codex login，选择使用 ChatGPT 登录');
-    }
+    await checkCodex(options, ctx.signal);
     await fs.writeFile(schema, JSON.stringify(SUBSCRIPTION_SCHEMA));
     while ((pending.length || active.size) && !failure) {
       await waitForTranslation(ctx);
@@ -1186,6 +1206,8 @@ module.exports = class QuickZh extends Plugin {
     this.addRibbonIcon('quick-zh-icon', '翻译当前笔记 → 中文', () => this.run());
     this.addCommand({ id: 'translate-zh', name: '翻译当前笔记 → 中文', callback: () => this.run() });
     if (Platform?.isDesktopApp && Platform.isMacOS) {
+      this.addCommand({ id: 'codex-once', name: '仅本次用本机 Codex 翻译（检查 ChatGPT 登录）',
+        callback: () => this.offerCodex() });
       this.addCommand({ id: 'clear-checkpoints', name: '清理本库翻译断点', callback: () => this.clearCheckpoints() });
     }
     this.addCommand({ id: 'translation-controls', name: '管理正在进行的翻译', callback: () => this.manageTasks() });
@@ -1429,7 +1451,7 @@ module.exports = class QuickZh extends Plugin {
     const engine = engineLabel(s);
     if (this.readLocal('approved:' + engine)) return true;
     const cost = s.provider === 'google' ? '无需 API Key。'
-      : s.provider === 'subscription' ? '通过本机 Codex 发送给 OpenAI，使用你的 ChatGPT 订阅额度。'
+      : s.provider === 'subscription' ? '通过本机 Codex 发送给 OpenAI，使用你的 Codex 额度。断点会在本机暂存原文和译文片段。'
       : '使用你的 API Key，服务商可能按用量收费。';
     const choice = await choose(this.app, '翻译前确认', [
       '将把「' + file.basename + '」的待译内容发送给 ' + engine + '，包括正文和需要翻译的标题、描述。' + cost,
@@ -1479,11 +1501,34 @@ module.exports = class QuickZh extends Plugin {
     noticeButton(panel, '查看译文', () => { notice.hide(); this.openNote(file.path); });
     const notice = new Notice(panel, 12000);
   }
-  async run() {
+  async offerCodex() {
+    const file = this.app.workspace.getActiveFile();
+    if (!file || file.extension !== 'md') return new Notice('请打开一篇 Markdown 笔记。');
+    try {
+      await checkCodex(codexOptions(require('os').tmpdir()));
+    } catch (error) {
+      if (this.unloading) return;
+      const action = await choose(this.app, '本机 Codex 未就绪', [error.message, '未发送笔记，默认引擎保持不变。'],
+        [[null, '关闭'], ['guide', '官方安装指南']]);
+      if (action === 'guide') openCodexGuide();
+      return;
+    }
+    if (this.unloading) return;
+    const action = await choose(this.app, '本机 Codex · 仅本次', [
+      '已检测到 ChatGPT 登录，尚未验证剩余额度。默认引擎保持不变。',
+      '将「' + file.basename + '」的待译内容（含标题和描述）发给 OpenAI，使用你的 Codex 额度。断点在本机暂存原文和译文片段。',
+    ], [['use', '仅翻译这篇'], [null, '取消']]);
+    if (action !== 'use' || this.unloading) return;
+    if (this.app.workspace.getActiveFile() !== file) return new Notice('当前笔记已切换，请重新选择。');
+    return this.run({ onceFile: file });
+  }
+  async run({ onceFile } = {}) {
     if (this.cleaning) return new Notice('正在清理翻译断点，请稍后再试。');
     const s = { ...this.settings };
+    if (onceFile) s.provider = 'subscription';
     const { workspace, vault } = this.app;
     const file = workspace.getActiveFile();
+    if (onceFile && onceFile !== file) return;
     if (!file || (file.extension && file.extension !== 'md')) return new Notice('请打开一篇 Markdown 笔记。');
     this.records ??= [];
     this.activeNotes ??= new Map();
@@ -1508,7 +1553,7 @@ module.exports = class QuickZh extends Plugin {
       }
       const dir = outputDirectory(plan.target || file, plan.target ? '' : s.outputFolder);
       if (!plan.target && s.outputFolder) await ensureFolder(vault, dir, false);
-      if (!await this.confirmProvider(s, file, plan.target) || signal.aborted) return;
+      if ((!onceFile && !await this.confirmProvider(s, file, plan.target)) || signal.aborted) return;
       if (file.path !== sourcePath || await vault.read(file) !== raw) return new Notice('笔记有变化，请重新开始翻译。');
       task = translationTask(file, controller);
       this.tasks?.set(sourcePath, task);
@@ -1589,8 +1634,9 @@ class QuickZhSettingTab extends PluginSettingTab {
 
     new Setting(c).setName('翻译引擎').setDesc('按所选引擎使用免费服务、API Key 或本机 Codex 的 ChatGPT 订阅')
       .addDropdown(d => {
+        d.addOption('google', 'Google（免费）');
         if (Platform?.isDesktopApp && Platform.isMacOS) d.addOption('subscription', 'ChatGPT 订阅（Codex）');
-        return d.addOption('google', 'Google（免费）').addOption('deepl', 'DeepL').addOption('deepseek', 'DeepSeek')
+        return d.addOption('deepl', 'DeepL').addOption('deepseek', 'DeepSeek')
         .addOption('openai', 'OpenAI').addOption('claude', 'Claude')
         .setValue(s.provider).onChange(v => { s.provider = v; save(); this.display(); });
       });
@@ -1608,8 +1654,18 @@ class QuickZhSettingTab extends PluginSettingTab {
       new Setting(c).setName('Google 译文语言').setDesc('简体中文填 zh-CN，繁体中文填 zh-TW')
         .addText(t => t.setValue(s.targetLang).onChange(v => { s.targetLang = v.trim() || 'zh-CN'; save(); }));
     }
-    if (s.provider === 'subscription') {
-      new Setting(c).setName('ChatGPT 订阅（Codex）').setDesc('使用本机 Codex 的 ChatGPT 登录和额度。先显示开头，后续段落按顺序追加，最多同时翻译两批。');
+    if (s.provider === 'subscription' && Platform?.isDesktopApp && Platform.isMacOS) {
+      const status = new Setting(c).setName('本机 Codex')
+        .setDesc('需在 Mac 安装 Codex CLI 并用 ChatGPT 登录。检查只读取登录状态，不发送笔记。')
+        .addButton(button => button.setButtonText('检查登录').onClick(async () => {
+          button.setDisabled(true);
+          try {
+            await checkCodex(codexOptions(require('os').tmpdir()));
+            status.setDesc('已检测到 ChatGPT 登录。翻译将使用 Codex 额度，尚未验证剩余额度。');
+          } catch (error) { status.setDesc(error.message); }
+          finally { button.setDisabled(false); }
+        }))
+        .addButton(button => button.setButtonText('官方安装指南').onClick(openCodexGuide));
     }
     if (s.provider === 'deepl') {
       new Setting(c).setName('DeepL API Key').addText(t => { t.inputEl.type = 'password'; t.setValue(s.deeplKey).onChange(v => { s.deeplKey = v.trim(); save(); }); });
@@ -1646,4 +1702,4 @@ class QuickZhSettingTab extends PluginSettingTab {
   }
 }
 
-module.exports._test = { outputDirectory, failureMessage, relocateLink, paragraphAt, compareParagraph, paragraphBlocks, withSource, splitNote, translationTask, fingerprint, chunk, splitLongText, mapConcurrent, sanitize, uniquePath, translateMarkdownText: translateBody, translateBody, translateNote, subscriptionBatches, subscriptionResults, subscriptionBackoff, withRetry, errorStatus, providerConcurrency };
+module.exports._test = { checkCodex, codexOptions, outputDirectory, failureMessage, relocateLink, paragraphAt, compareParagraph, paragraphBlocks, withSource, splitNote, translationTask, fingerprint, chunk, splitLongText, mapConcurrent, sanitize, uniquePath, translateMarkdownText: translateBody, translateBody, translateNote, subscriptionBatches, subscriptionResults, subscriptionBackoff, withRetry, errorStatus, providerConcurrency };

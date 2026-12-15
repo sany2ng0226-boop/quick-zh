@@ -7,7 +7,7 @@ Module._load = function (name, ...args) {
   if (name !== 'obsidian') return load.call(this, name, ...args);
   return { Plugin: class {}, PluginSettingTab: class {}, addIcon() {} };
 };
-const { paragraphAt } = require('../main.js')._test;
+const { paragraphAt, claimsReadingMenu } = require('../main.js')._test;
 Module._load = load;
 
 const pairs = [{ source: 'first' }, { source: 'second' }, { source: 'third' }];
@@ -31,4 +31,13 @@ test('reading view uses the clicked section to distinguish repeated paragraphs',
 test('editing mode still uses the cursor and ignores ambiguous selection text', () => {
   assert.equal(paragraphAt(pairs, text, text.lastIndexOf('相同'), '相同'), pairs[2]);
   assert.equal(paragraphAt(pairs, text, text.indexOf('相同'), '相同'), pairs[0]);
+});
+
+test('reading menu leaves links, images and mobile to Obsidian', () => {
+  const on = (hit, extra = {}) => ({ target: { closest: sel => sel.split(', ').includes(hit) ? {} : null }, ...extra });
+  assert.equal(claimsReadingMenu(on('p'), false), true);
+  for (const hit of ['a', 'img', '.internal-embed', '.tag']) assert.equal(claimsReadingMenu(on(hit), false), false, hit);
+  assert.equal(claimsReadingMenu(on('p', { shiftKey: true }), false), false);
+  assert.equal(claimsReadingMenu(on('p', { defaultPrevented: true }), false), false);
+  assert.equal(claimsReadingMenu(on('p'), true), false);
 });

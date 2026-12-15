@@ -991,6 +991,12 @@ function readingBlock(blocks, text, shift, selection, reading) {
   return -1;
 }
 
+// Links, tags, images and embeds keep Obsidian's own menu; so does mobile, where Shift is unavailable.
+function claimsReadingMenu(event, mobile) {
+  if (mobile || event.shiftKey || event.defaultPrevented) return false;
+  return !event.target.closest?.('a, img, .internal-embed, .tag, input, button');
+}
+
 function registerReadingMenu(plugin) {
   const { Menu } = require('obsidian');
   const sections = new WeakMap();
@@ -999,7 +1005,7 @@ function registerReadingMenu(plugin) {
     if (info) sections.set(element, { path: ctx.sourcePath, line: info.lineStart });
   });
   const listen = doc => plugin.registerDomEvent(doc, 'contextmenu', event => {
-    if (event.shiftKey || event.defaultPrevented) return;
+    if (!claimsReadingMenu(event, Platform?.isMobile)) return;
     const block = event.target.closest?.('p, li, tr, h1, h2, h3, h4, h5, h6, blockquote');
     if (!block?.closest('.markdown-reading-view') || block.closest('.markdown-embed')) return;
     const view = plugin.app.workspace.activeLeaf?.view;
@@ -1702,4 +1708,4 @@ class QuickZhSettingTab extends PluginSettingTab {
   }
 }
 
-module.exports._test = { checkCodex, codexOptions, outputDirectory, failureMessage, relocateLink, paragraphAt, compareParagraph, paragraphBlocks, withSource, splitNote, translationTask, fingerprint, chunk, splitLongText, mapConcurrent, sanitize, uniquePath, translateMarkdownText: translateBody, translateBody, translateNote, subscriptionBatches, subscriptionResults, subscriptionBackoff, withRetry, errorStatus, providerConcurrency };
+module.exports._test = { claimsReadingMenu, checkCodex, codexOptions, outputDirectory, failureMessage, relocateLink, paragraphAt, compareParagraph, paragraphBlocks, withSource, splitNote, translationTask, fingerprint, chunk, splitLongText, mapConcurrent, sanitize, uniquePath, translateMarkdownText: translateBody, translateBody, translateNote, subscriptionBatches, subscriptionResults, subscriptionBackoff, withRetry, errorStatus, providerConcurrency };

@@ -60,7 +60,7 @@ Every API-based provider uses the current user's own key. The plugin does not in
 
 New translations go beside the source by default. Set **译文文件夹** to a vault folder or use `/` for the root. The **译自** link identifies translations after sync. You can reopen, update in place or save another copy. An update stops if the file changes while the translation runs.
 
-Right-click a paragraph in reading or editing mode and choose **查看对应原文**. Shift + right-click keeps the usual reading menu. Local paragraph fingerprints let unchanged paragraphs keep their matches after edits.
+Right-click a paragraph in reading or editing mode and choose **查看对应原文**. Links, images and Shift + right-click keep the usual reading menu. On mobile, select text and run **查看对应原文** from the command palette. Local paragraph fingerprints let unchanged paragraphs keep their matches after edits.
 
 
 The progress notice counts completed fragments. If Codex reports a temporary rate limit, the notice counts down, then the plugin retries the affected batch once and runs the remaining queue one batch at a time. Waiting does not use the three-minute translation timeout. To continue an interrupted translation, open the same source note and translate again. Completed batches survive an Obsidian restart. Changing the translatable input starts a fresh translation.
@@ -149,7 +149,7 @@ DeepSeek、OpenAI 和 Claude 支持 1–6 个长文分段并发，默认并发�
 
 新译文默认放在原文旁边。可以在 **译文文件夹** 填写库内路径，例如 `译文/阅读`，或用 `/` 指定根目录。更新会保留原位置，翻译期间手动改过的文件不会被覆盖。
 
-译文的属性里会记下 `译自: [[原笔记]]`，点一下就能回到原文；换设备或同步后也能认出译文。再次翻译同一篇笔记时，可以打开已有译文、用新原文更新这份译文，或另存一份；译文改过时会先提醒。在编辑或阅读视图右键点击译文段落，选择 **查看对应原文**。阅读时按住 Shift 右键可用原菜单。改动某一段只影响这一段的对照；增删段落后，新加的段落没有对应原文。0.7 及更早版本生成的译文没有 `译自` 属性，不会被自动识别。
+译文的属性里会记下 `译自: [[原笔记]]`，点一下就能回到原文；换设备或同步后也能认出译文。再次翻译同一篇笔记时，可以打开已有译文、用新原文更新这份译文，或另存一份；译文改过时会先提醒。在编辑或阅读视图右键点击译文段落，选择 **查看对应原文**。右键链接或图片、或按住 Shift 右键，仍是原菜单。手机上选中文字后，在命令面板运行 **查看对应原文**。改动某一段只影响这一段的对照；增删段落后，新加的段落没有对应原文。0.7 及更早版本生成的译文没有 `译自` 属性，不会被自动识别。
 
 
 进度提示显示已译片段数。遇到临时限流会显示倒计时，到期后自动重试受影响的批次一次，后续改为一次翻一批。等待时间单独计时，每次翻译仍有三分钟。如果中断，重开同一篇原文，再点「译」即可接着翻。重启 Obsidian 后仍可续翻；修改待译内容会开始一轮新翻译。

@@ -1668,13 +1668,12 @@ class QuickZhSettingTab extends PluginSettingTab {
     const s = this.plugin.settings;
     const save = () => this.plugin.saveSettings();
 
-    new Setting(c).setName('翻译引擎').setDesc('按所选引擎使用免费服务、API Key 或本机 Codex 的 ChatGPT 订阅')
+    new Setting(c).setName('翻译引擎').setDesc('默认使用 Google 免费翻译。')
       .addDropdown(d => {
-        d.addOption('google', 'Google（免费）');
+        d.addOption('google', 'Google（免费）').addOption('deepl', 'DeepL')
+          .addOption('deepseek', 'DeepSeek').addOption('openai', 'OpenAI').addOption('claude', 'Claude');
         if (Platform?.isDesktopApp && Platform.isMacOS) d.addOption('subscription', 'ChatGPT 订阅（Codex）');
-        return d.addOption('deepl', 'DeepL').addOption('deepseek', 'DeepSeek')
-        .addOption('openai', 'OpenAI').addOption('claude', 'Claude')
-        .setValue(s.provider).onChange(v => { s.provider = v; save(); this.display(); });
+        return d.setValue(s.provider).onChange(v => { s.provider = v; save(); this.display(); });
       });
 
     new Setting(c).setName('译文文件夹').setDesc('留空与原文放在一起，填 / 放在库根目录。更新译文时保留原位置。')

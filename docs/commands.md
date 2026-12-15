@@ -11,10 +11,10 @@ Obsidian registers the following command IDs when the plugin loads. Command avai
 | `quick-zh:codex-once` | Check local Codex login and offer translation of one note | macOS desktop |
 | `quick-zh:clear-checkpoints` | Confirm removal of local checkpoints associated with this vault | macOS desktop |
 
-## Setup assistants
+## Local Codex command
 
-Listing commands does not run the CLI. If a user asks about translation options and the installed command list includes `quick-zh:codex-once`, an assistant can mention the one-note option and let the user choose. Running it checks local ChatGPT login and asks for confirmation before sending the current note’s translatable content to OpenAI. The command does not change the saved provider or authorize future translations. A successful login check does not verify plan eligibility or remaining usage.
+Google is the default for new installations. Only discuss Codex setup when the user specifically asks about Codex. The one-note command checks the local login after the user invokes it and asks for confirmation before sending text. A one-note choice leaves the saved provider as it was.
 
-## 配置助手
+## 本机 Codex 命令
 
-用户询问翻译方式时，助手可以通过已安装的命令列表判断是否有 `quick-zh:codex-once`，并提醒用户可以只对当前笔记使用本机 Codex。由用户自行选择。查看命令列表不会启动 CLI。运行该命令会先检查登录，确认后才将当前笔记的待译内容发送给 OpenAI。单次选择不会修改默认引擎或授权后续翻译。检查登录无法确认套餐权限或剩余额度。
+新装默认使用 Google。用户明确问到 Codex 时，再介绍接入方式。单次命令由用户主动运行，先检查本机登录，再确认是否发送待译文本。单次选择后仍沿用已保存的翻译引擎。
